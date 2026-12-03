@@ -14,6 +14,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m ruff format --check .
 .\.venv\Scripts\python.exe -m bandit -c pyproject.toml -r src
 .\.venv\Scripts\python.exe -m pip_audit -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pip check
 ```
 
 패키지 설치와 취약점 조회에는 패키지 인덱스 및 취약점 데이터 서비스 접근이 필요할 수 있습니다. 설치 후 pytest, Ruff, Bandit 실행에는 AWS 연결, 자격증명, 에뮬레이터가 필요 없습니다. 로컬 비밀 파일은 `.gitignore`에 포함된 이름으로 관리하고, 커밋 전에 스테이징된 파일을 확인합니다.
@@ -21,5 +22,14 @@ python -m venv .venv
 ## 구조
 
 - `src/fishing_game/` 아래에 Handler, Service, Repository, Model, Config, Common 계층을 둡니다.
-- `tests/unit/`에 구조 검증을 둡니다. `tests/integration/`, `tests/concurrency/`, `tests/security/`는 해당 사양과 검증 대상이 생기면 채웁니다.
+- `tests/unit/`에 구조 검증을 둡니다. `tests/integration/`, `tests/concurrency/`, `tests/security/`는 저장 동작, 경합, 보안 검증을 각각 다룹니다.
 - [아키텍처](docs/architecture.md), [API 계약](docs/api-contract.md), [DB 설계](docs/database-design.md)에 담당 범위와 미확정 사항을 정리했습니다.
+
+## 공통 데이터와 설정
+
+- `model/identifiers.py`는 서비스 내부의 `UserId`와 실행마다 생성하는 로그 추적용 `RequestId`를 제공합니다.
+- `RuntimeSettings.from_env()`는 `FISHING_LOG_LEVEL`만 읽습니다. 기본 로그 수준은 `INFO`입니다. 테스트에서는 `RuntimeSettings.from_env({})`나 명시적인 매핑으로 프로세스 환경과 분리합니다.
+- `BalanceSettings`는 명시적으로 주입한 숫자 매핑을 검증하고 읽기 전용 복사본으로 보관합니다. 게임 수치 예시는 테스트 fixture에 있으며, 실제 설정 소스와 필수 키는 규칙 확정 후 정합니다.
+- 공통 예외는 내부 코드로 분류합니다. 구조화 로그를 연결할 때는 전용 로거의 출력 핸들러에 `OperationJsonFormatter`를 설정하고 `propagate = False`로 둔 뒤 `log_operation()`을 호출합니다. 실행 환경 설정에서 읽은 로그 수준은 연결 시 적용합니다.
+
+공통 모듈은 단위 테스트로 검증하고, 로그의 민감정보 제외는 `tests/security/test_structured_logging.py`에서 검증합니다.

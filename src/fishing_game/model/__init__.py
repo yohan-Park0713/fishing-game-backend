@@ -1,1 +1,1 @@
-"""Game domain and persistence data shapes once approved."""
+"""Internal domain data independent of persistence formats."""

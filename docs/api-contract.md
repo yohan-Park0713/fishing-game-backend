@@ -10,3 +10,22 @@
 함수 경로는 프로젝트 내부 진입점입니다. 네 함수 모두 Lambda의 `event`, `context` 두 인자를 받으며 현재는 `NotImplementedError`를 발생시킵니다.
 
 미확정 항목은 호출 방식, 경로와 메서드, 이벤트 및 응답 형식, 호출자 식별 정보, 입력 검증 기준, 오류 형식과 상태 코드, 요청 재시도와 멱등성 계약입니다.
+
+## 구현된 내부 기반
+
+`UserId`는 대소문자와 원문을 보존하는 내부 문자열입니다. 빈 문자열, 공백 또는 출력할 수 없는 문자가 포함된 값은 거부합니다. `RequestId`는 백엔드 실행에서 생성하는 로그 추적용 UUIDv4입니다.
+
+일반 검증 함수는 타입과 빈 문자열을 검사합니다. 수량이 정수인 곳에는 0 이상의 정수 검증을 선택해 사용할 수 있습니다. 숫자 검증은 `int`, 유한한 `float`, 유한한 `Decimal`을 받아 원래 표현을 보존합니다. 불리언과 숫자 문자열은 숫자로 받지 않으며, NaN·Infinity도 거부합니다.
+
+| 내부 예외 | 내부 오류 코드 |
+| --- | --- |
+| `InputValidationError` | `invalid_input` |
+| `ResourceNotFoundError` | `resource_not_found` |
+| `InsufficientBalanceError` | `insufficient_balance` |
+| `InsufficientInventoryError` | `insufficient_inventory` |
+| `DataConflictError` | `data_conflict` |
+| `InternalProcessingError` | `internal_error` |
+
+## 임시 설계와 미확정 사항
+
+위 식별자 표현과 오류 코드는 내부 구현에서 사용합니다. 외부 사용자·요청 ID의 출처와 형식, 요청 추적 ID 전파, 멱등성 키, 게임별 수량·가격 제한, HTTP 상태 코드와 WebSocket 응답 매핑은 계약 확정 시 결정합니다.
