@@ -33,3 +33,9 @@ python -m venv .venv
 - 공통 예외는 내부 코드로 분류합니다. 구조화 로그를 연결할 때는 전용 로거의 출력 핸들러에 `OperationJsonFormatter`를 설정하고 `propagate = False`로 둔 뒤 `log_operation()`을 호출합니다. 실행 환경 설정에서 읽은 로그 수준은 연결 시 적용합니다.
 
 공통 모듈은 단위 테스트로 검증하고, 로그의 민감정보 제외는 `tests/security/test_structured_logging.py`에서 검증합니다.
+
+## 낚시 판정 엔진
+
+서버 코드에서 물고기 ID별 가중치로 구성한 `BalanceSettings`를 `FishingEngine.from_balance(settings)`에 전달합니다. `draw()`는 양수 가중치가 있는 후보 하나를 뽑아 내부 `FishingResult`를 돌려줍니다. 설정 검증과 정수 구간 계산은 엔진 생성 시 수행합니다. 예제 후보와 가중치는 `tests/unit/test_fishing.py`에서 확인할 수 있습니다.
+
+가중치 추첨은 임시 설계입니다. 서버 실행에서는 기본 `secrets.randbelow`를 사용하고, 테스트에서는 엔진 생성 시 고정된 값을 내는 함수를 주입합니다. 낚시 성공 여부와 보상 처리는 사양 확정 및 서비스 연동 이후에 다룹니다.
