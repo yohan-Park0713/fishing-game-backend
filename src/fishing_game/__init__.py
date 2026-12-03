@@ -1,0 +1,1 @@
+"""Serverless fishing game backend."""
