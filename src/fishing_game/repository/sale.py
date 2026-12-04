@@ -7,7 +7,7 @@ from fishing_game.model.sale import SaleResult
 
 class SaleRepository(Protocol):
     def get_unit_price(self, fish_id: str) -> int | None:
-        """Read the trusted unit price, or None if no price exists."""
+        """Read the shared current market price, or None if no price exists."""
         ...
 
     def commit_sale(self, sale: SaleResult) -> None:
