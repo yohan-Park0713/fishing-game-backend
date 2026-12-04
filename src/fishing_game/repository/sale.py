@@ -15,7 +15,8 @@ class SaleRepository(Protocol):
 
         In one atomic operation, require the user's inventory item to exist,
         its quantity to cover the sale, and the current price to equal the
-        quoted unit price. Return only after the sale commits. Report missing
+        quoted unit price. Credit a delta to the balance shared with upgrades.
+        Return only after the sale commits. Report missing
         inventory, insufficient inventory, and price changes with
         ResourceNotFoundError, InsufficientInventoryError, and
         DataConflictError respectively. Failed conditions must publish no writes.

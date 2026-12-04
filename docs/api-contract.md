@@ -43,3 +43,11 @@
 잘못된 식별자·수량은 `InputValidationError`, 서버 단가나 보유 항목 미존재는 `ResourceNotFoundError`, 재고 부족은 `InsufficientInventoryError`, 단가 변경은 `DataConflictError`, 형식이 잘못된 서버 단가는 `InternalProcessingError`로 처리합니다. 재고 검증은 저장소 커밋 시점에 수행합니다.
 
 판매의 HTTP·WebSocket 계약, 사용자 식별자의 인증 정보 매핑, 멱등성 키와 재시도 정책은 미확정입니다. `UserId` 검증은 문자열과 내부 타입 검증을 담당합니다. 호출자의 신원과 소유 권한은 향후 인증·인가 계층에서 확인해야 합니다. `RequestId`는 로그 추적용입니다.
+
+## 업그레이드의 내부 호출
+
+`UpgradeService.upgrade(UpgradeRequest(user_id, target_id))`는 커밋 성공 후 요청, 이전 상태, 서버가 결정한 다음 상태와 비용을 담은 `UpgradeResult`를 반환합니다.
+
+잘못된 요청이나 허용 전이 부재는 `InputValidationError`, 대상 미존재는 `ResourceNotFoundError`, 잔액 부족은 `InsufficientBalanceError`, 조회 이후 상태·정책 변경은 `DataConflictError`, 잘못된 서버 상태·정책 데이터는 `InternalProcessingError`로 처리합니다.
+
+외부 전송 형식과 오류 매핑은 미정입니다. `UserId`는 내부 식별자 형식을 검증하며, 외부 연동 시 인증된 호출자와 소유 권한을 확인해야 합니다. `RequestId`는 로그 추적용이며, 반복 요청 방지에 사용할 멱등성 키와 보존 정책은 별도로 정의해야 합니다.
