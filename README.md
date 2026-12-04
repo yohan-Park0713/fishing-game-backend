@@ -75,3 +75,9 @@ Step 7.2는 키·숫자 매핑과 로컬 요청 검증부터 시작합니다. Le
 `DynamoDBSettings.from_env()`는 `FISHING_DYNAMODB_TABLE`과 `FISHING_DYNAMODB_REGION`을 검증합니다. 전용 리전 변수가 없으면 `AWS_REGION`을 사용합니다. 테스트에서는 두 값을 생성자나 환경 매핑으로 직접 전달합니다. 기존 `RuntimeSettings`는 로그 설정을 계속 담당합니다.
 
 `DynamoDBReader(settings, client)`에 해당 리전의 저수준 boto3 DynamoDB 클라이언트를 외부에서 전달합니다. Repository는 import하거나 생성할 때 클라이언트를 만들지 않습니다. `DynamoDBTransactions(settings)`는 네 작업의 요청 딕셔너리를 만들며 전송하지 않습니다. 로컬 테스트는 서명 없는 클라이언트와 Stubber를 사용합니다. [저장소 상세](docs/database-design.md#step-72-구현-상태)
+
+## Step 8 DynamoDB 쓰기 실행
+
+내부 조립 지점에서 같은 설정과 주입 클라이언트로 `DynamoDBReader`, `DynamoDBTransactions`, `DynamoDBExecutor`를 만들고 `DynamoDBGameService`에 전달합니다. 이 서비스의 낚시 보상, 판매, 업그레이드, 시세 갱신은 실제 `TransactWriteItems` 요청을 실행할 수 있습니다. Lambda 진입점 연결은 별도 작업입니다.
+
+사용자 작업은 인증된 내부 사용자와 멱등성 키, 로그 추적 ID가 필요합니다. 낚시 보상 수량과 판매 집계 주기, 시세 정책은 신뢰된 서버 코드에서 제공합니다. 로컬 테스트는 Stubber와 인메모리 저장소로 실행합니다. [실행과 복구 설계](docs/database-design.md#step-8-트랜잭션-실행과-복구)

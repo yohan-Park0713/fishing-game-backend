@@ -226,3 +226,21 @@ class DynamoDBReader:
         if fingerprint != context.request_hash:
             raise DataConflictError("Idempotency key belongs to a different request")
         return result
+
+    def get_market_result(self, fish_id: str, cycle_id: int) -> MarketQuote | None:
+        """Read the immutable result saved when this specific bucket closed."""
+        item = self._get(supply_key(fish_id, cycle_id))
+        if item is None:
+            return None
+        with _stored_data():
+            status = read_string(item, "status")
+            if status == "open":
+                return None
+            if status != "closed":
+                raise InputValidationError("Invalid stored supply status")
+            return MarketQuote(
+                fish_id,
+                read_integer(item, "applied_price"),
+                read_integer(item, "applied_version"),
+                cycle_id,
+            )

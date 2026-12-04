@@ -15,6 +15,7 @@ class DynamoDBTransientError(InternalProcessingError):
 
 _TRANSIENT_CODES = {
     "InternalServerError",
+    "ServiceUnavailable",
     "ProvisionedThroughputExceededException",
     "RequestLimitExceeded",
     "ThrottlingException",
@@ -22,6 +23,13 @@ _TRANSIENT_CODES = {
 }
 _CANCELLATION_TRANSIENT = {"ProvisionedThroughputExceeded", "ThrottlingError"}
 _CANCELLATION_CONFLICT = {"ConditionalCheckFailed", "TransactionConflict"}
+
+
+def cancellation_codes(error: ClientError) -> set[str]:
+    return {
+        reason.get("Code")
+        for reason in (error.response.get("CancellationReasons") or [])
+    } - {None, "None"}
 
 
 def map_dynamodb_error(error: Exception) -> DomainError:
@@ -34,10 +42,7 @@ def map_dynamodb_error(error: Exception) -> DomainError:
         if code in {"ConditionalCheckFailedException", "TransactionConflictException"}:
             return DataConflictError("DynamoDB write conflict")
         if code == "TransactionCanceledException":
-            reasons = {
-                reason.get("Code")
-                for reason in (error.response.get("CancellationReasons") or [])
-            } - {None, "None"}
+            reasons = cancellation_codes(error)
             if reasons and reasons <= _CANCELLATION_CONFLICT:
                 return DataConflictError("DynamoDB transaction conflict")
             if reasons and reasons <= (
