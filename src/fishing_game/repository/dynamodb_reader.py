@@ -1,0 +1,228 @@
+"""Read the single-table candidate through an injected low-level client."""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from botocore.client import BaseClient
+from botocore.exceptions import BotoCoreError, ClientError
+
+from fishing_game.common.errors import (
+    DataConflictError,
+    InputValidationError,
+    InternalProcessingError,
+)
+from fishing_game.common.structured_logging import Operation
+from fishing_game.common.validation import require_identifier, require_type
+from fishing_game.config.dynamodb import DynamoDBSettings
+from fishing_game.model.identifiers import UserId
+from fishing_game.model.market_price import MarketQuote
+from fishing_game.model.upgrade import UpgradeTransition
+from fishing_game.repository.dynamodb_context import OperationContext, SupplySnapshot
+from fishing_game.repository.dynamodb_errors import map_dynamodb_error
+from fishing_game.repository.dynamodb_keys import (
+    FISH_PREFIX,
+    Key,
+    idempotency_key,
+    inventory_fish_id,
+    inventory_key,
+    policy_key,
+    quote_key,
+    supply_key,
+    upgrade_key,
+    user_key,
+)
+from fishing_game.repository.dynamodb_mapping import (
+    decode_item,
+    encode_item,
+    read_integer,
+    read_result,
+    read_string,
+)
+
+_RESULT_FIELDS = {
+    Operation.FISHING: {"fish_id": str, "quantity": int},
+    Operation.SELL: {
+        "fish_id": str,
+        "quantity": int,
+        "unit_price": int,
+        "total_amount": int,
+    },
+    Operation.UPGRADE: {
+        "target_id": str,
+        "previous_state": int,
+        "next_state": int,
+        "cost": int,
+    },
+}
+
+
+@contextmanager
+def _stored_data():
+    try:
+        yield
+    except (InputValidationError, KeyError, TypeError):
+        raise InternalProcessingError("Invalid stored DynamoDB item") from None
+
+
+def _read_key(item: dict) -> Key:
+    return {"PK": read_string(item, "PK"), "SK": read_string(item, "SK")}
+
+
+class DynamoDBReader:
+    """Read-only; no client creation or partial implementation of commit methods."""
+
+    def __init__(self, settings: DynamoDBSettings, client: BaseClient) -> None:
+        self._settings = require_type(settings, DynamoDBSettings)
+        self._client = client
+
+    def _get(self, key: Key, *, consistent: bool = True) -> dict | None:
+        try:
+            response = self._client.get_item(
+                TableName=self._settings.table_name,
+                Key=encode_item(key),
+                ConsistentRead=require_type(consistent, bool),
+            )
+        except (BotoCoreError, ClientError) as error:
+            raise map_dynamodb_error(error) from None
+        if "Item" not in response:
+            return None
+        with _stored_data():
+            item = decode_item(response["Item"])
+            if _read_key(item) != key:
+                raise InputValidationError("Unexpected DynamoDB item key")
+            return item
+
+    def user_exists(self, user_id: UserId) -> bool:
+        return self.get_balance(user_id) is not None
+
+    def get_balance(self, user_id: UserId, *, consistent: bool = True) -> int | None:
+        item = self._get(user_key(user_id), consistent=consistent)
+        with _stored_data():
+            return None if item is None else read_integer(item, "balance")
+
+    def get_inventory_quantity(
+        self, user_id: UserId, fish_id: str, *, consistent: bool = True
+    ) -> int | None:
+        item = self._get(inventory_key(user_id, fish_id), consistent=consistent)
+        with _stored_data():
+            return None if item is None else read_integer(item, "quantity")
+
+    def list_inventory(
+        self, user_id: UserId, *, consistent: bool = False
+    ) -> Iterator[tuple[str, int]]:
+        pk = user_key(user_id)["PK"]
+        request = {
+            "TableName": self._settings.table_name,
+            "ConsistentRead": require_type(consistent, bool),
+            "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
+            "ExpressionAttributeNames": {"#pk": "PK", "#sk": "SK"},
+            "ExpressionAttributeValues": encode_item(
+                {":pk": pk, ":prefix": FISH_PREFIX}
+            ),
+        }
+        seen_cursors: set[str] = set()
+        while True:
+            try:
+                page = self._client.query(**request)
+            except (BotoCoreError, ClientError) as error:
+                raise map_dynamodb_error(error) from None
+            for encoded in page.get("Items", []):
+                with _stored_data():
+                    item = decode_item(encoded)
+                    fish_id = inventory_fish_id(user_id, _read_key(item))
+                    quantity = read_integer(item, "quantity")
+                yield fish_id, quantity
+            cursor = page.get("LastEvaluatedKey")
+            if not cursor:
+                return
+            with _stored_data():
+                key = _read_key(decode_item(cursor))
+                inventory_fish_id(user_id, key)
+                if key["SK"] in seen_cursors:
+                    raise InputValidationError("Repeated inventory cursor")
+                seen_cursors.add(key["SK"])
+            request["ExclusiveStartKey"] = encode_item(key)
+
+    def get_upgrade_state(
+        self, user_id: UserId, target_id: str, *, consistent: bool = True
+    ) -> int | None:
+        item = self._get(upgrade_key(user_id, target_id), consistent=consistent)
+        with _stored_data():
+            return None if item is None else read_integer(item, "state")
+
+    def get_upgrade_policy(
+        self, target_id: str, current_state: int
+    ) -> tuple[UpgradeTransition, str] | None:
+        item = self._get(policy_key(target_id, current_state))
+        if item is None:
+            return None
+        with _stored_data():
+            transition = UpgradeTransition(
+                read_integer(item, "next_state"), read_integer(item, "cost")
+            )
+            if transition.next_state == current_state:
+                raise InputValidationError("Invalid stored policy transition")
+            return transition, require_identifier(read_string(item, "policy_version"))
+
+    def get_upgrade_transition(
+        self, target_id: str, current_state: int
+    ) -> UpgradeTransition | None:
+        policy = self.get_upgrade_policy(target_id, current_state)
+        return None if policy is None else policy[0]
+
+    def get_market_quote(
+        self, fish_id: str, *, consistent: bool = True
+    ) -> MarketQuote | None:
+        item = self._get(quote_key(fish_id), consistent=consistent)
+        with _stored_data():
+            return (
+                None
+                if item is None
+                else MarketQuote(
+                    fish_id,
+                    read_integer(item, "price"),
+                    read_integer(item, "version"),
+                    read_integer(item, "cycle_id"),
+                )
+            )
+
+    def get_unit_price(self, fish_id: str) -> int | None:
+        quote = self.get_market_quote(fish_id)
+        return None if quote is None else quote.price
+
+    def get_supply_snapshot(self, fish_id: str, cycle_id: int) -> SupplySnapshot:
+        item = self._get(supply_key(fish_id, cycle_id))
+        if item is None:
+            return SupplySnapshot(fish_id, cycle_id, None)
+        with _stored_data():
+            status = read_string(item, "status")
+            if status not in {"open", "closed"}:
+                raise InputValidationError("Invalid stored supply status")
+            return SupplySnapshot(
+                fish_id, cycle_id, read_integer(item, "quantity"), status == "closed"
+            )
+
+    def get_operation_result(self, context: OperationContext) -> dict | None:
+        context = require_type(context, OperationContext)
+        fields = _RESULT_FIELDS.get(context.operation)
+        if fields is None:
+            raise InputValidationError("Unsupported idempotent operation")
+        item = self._get(
+            idempotency_key(context.user_id, context.operation, context.key)
+        )
+        if item is None:
+            return None
+        with _stored_data():
+            fingerprint = read_string(item, "request_hash")
+            # Validate the stored digest before distinguishing a conflicting request.
+            OperationContext(
+                context.user_id,
+                context.operation,
+                context.key,
+                fingerprint,
+                context.request_id,
+            )
+            result = read_result(item, fields)
+        if fingerprint != context.request_hash:
+            raise DataConflictError("Idempotency key belongs to a different request")
+        return result

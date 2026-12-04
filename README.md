@@ -69,3 +69,9 @@ python -m venv .venv
 현재 추천 후보는 사용자·시장·정책 항목을 복합 키로 구분하는 단일 테이블입니다. 기본 키의 GetItem과 Query로 초기 조회를 처리하며, 조건부 트랜잭션으로 게임 상태와 멱등 결과를 함께 반영하는 방향을 제안합니다. 테이블과 인덱스, 정책 버전, 집계 구간과 결과 보존 기간은 팀 합의가 필요합니다. [상세 DB 설계](docs/database-design.md)
 
 Step 7.2는 키·숫자 매핑과 로컬 요청 검증부터 시작합니다. Learner Lab의 리전과 권한은 C 담당과 별도로 확인합니다.
+
+## Step 7.2 DynamoDB 로컬 사용
+
+`DynamoDBSettings.from_env()`는 `FISHING_DYNAMODB_TABLE`과 `FISHING_DYNAMODB_REGION`을 검증합니다. 전용 리전 변수가 없으면 `AWS_REGION`을 사용합니다. 테스트에서는 두 값을 생성자나 환경 매핑으로 직접 전달합니다. 기존 `RuntimeSettings`는 로그 설정을 계속 담당합니다.
+
+`DynamoDBReader(settings, client)`에 해당 리전의 저수준 boto3 DynamoDB 클라이언트를 외부에서 전달합니다. Repository는 import하거나 생성할 때 클라이언트를 만들지 않습니다. `DynamoDBTransactions(settings)`는 네 작업의 요청 딕셔너리를 만들며 전송하지 않습니다. 로컬 테스트는 서명 없는 클라이언트와 Stubber를 사용합니다. [저장소 상세](docs/database-design.md#step-72-구현-상태)
