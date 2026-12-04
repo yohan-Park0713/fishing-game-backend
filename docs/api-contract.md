@@ -35,3 +35,11 @@
 서버 초기화 코드가 `FishingEngine.from_balance(settings)`로 후보를 구성하고, 서비스는 `draw()`로 선택된 물고기 ID를 담은 `FishingResult`를 받습니다. 설정 오류는 `InputValidationError`로 보고합니다. 난수 공급원이 정수가 아니거나 허용 구간 밖의 값을 반환하면 `InternalProcessingError`가 발생합니다.
 
 위 호출은 내부 임시 인터페이스입니다. 설정과 난수 공급원은 신뢰된 서버 코드에서만 전달하고, 클라이언트에서 받은 시드·확률·결과를 판정 입력으로 전달하지 않습니다. Lambda 연결, 인증·인가, 재요청 방지, 보상 처리 및 외부 요청·응답 형식은 이후 계약에서 정합니다.
+
+## 판매의 내부 호출
+
+`SaleService.sell(SaleRequest(user_id, fish_id, quantity))`는 저장소 커밋 후 내부 `SaleResult`를 반환합니다. 결과에 요청, 서버 단가, 계산된 총액이 들어 있습니다. 요청 모델에는 가격과 지급액 필드가 없습니다.
+
+잘못된 식별자·수량은 `InputValidationError`, 서버 단가나 보유 항목 미존재는 `ResourceNotFoundError`, 재고 부족은 `InsufficientInventoryError`, 단가 변경은 `DataConflictError`, 형식이 잘못된 서버 단가는 `InternalProcessingError`로 처리합니다. 재고 검증은 저장소 커밋 시점에 수행합니다.
+
+판매의 HTTP·WebSocket 계약, 사용자 식별자의 인증 정보 매핑, 멱등성 키와 재시도 정책은 미확정입니다. `UserId` 검증은 문자열과 내부 타입 검증을 담당합니다. 호출자의 신원과 소유 권한은 향후 인증·인가 계층에서 확인해야 합니다. `RequestId`는 로그 추적용입니다.
