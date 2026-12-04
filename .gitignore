@@ -25,3 +25,6 @@ secrets.*
 *.key
 *.p12
 *.pfx
+
+# Local AWS validation manifests and audit records
+.aws-validation/

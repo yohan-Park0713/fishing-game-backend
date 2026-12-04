@@ -81,3 +81,7 @@ Step 7.2는 키·숫자 매핑과 로컬 요청 검증부터 시작합니다. Le
 내부 조립 지점에서 같은 설정과 주입 클라이언트로 `DynamoDBReader`, `DynamoDBTransactions`, `DynamoDBExecutor`를 만들고 `DynamoDBGameService`에 전달합니다. 이 서비스의 낚시 보상, 판매, 업그레이드, 시세 갱신은 실제 `TransactWriteItems` 요청을 실행할 수 있습니다. Lambda 진입점 연결은 별도 작업입니다.
 
 사용자 작업은 인증된 내부 사용자와 멱등성 키, 로그 추적 ID가 필요합니다. 낚시 보상 수량과 판매 집계 주기, 시세 정책은 신뢰된 서버 코드에서 제공합니다. 로컬 테스트는 Stubber와 인메모리 저장소로 실행합니다. [실행과 복구 설계](docs/database-design.md#step-8-트랜잭션-실행과-복구)
+
+## Step 8.5.2 Learner Lab 검증
+
+기존 개발 테이블에서 사용할 사전 점검, 격리 데이터 초기화, 순차·동시 검증, 대상 키 정리 스크립트를 추가했습니다. 기본 실행은 미리보기입니다. 실제 AWS 호출과 쓰기·삭제에는 각각 명시적 옵션이 필요합니다. [PowerShell 실행 순서와 검증 범위](docs/aws-validation.md)
