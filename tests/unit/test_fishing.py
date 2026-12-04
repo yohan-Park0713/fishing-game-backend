@@ -7,7 +7,7 @@ import pytest
 from fishing_game.common.errors import InputValidationError, InternalProcessingError
 from fishing_game.config.balance import BalanceSettings
 from fishing_game.model.fishing import FishCandidate, FishingResult
-from fishing_game.service.fishing import FishingEngine
+from fishing_game.service.fishing import MAX_FISH_CANDIDATES, FishingEngine
 
 
 @pytest.fixture
@@ -138,10 +138,10 @@ def test_fractional_weights_have_exact_boundaries():
 
 def test_tiny_positive_weight_does_not_disappear_after_large_weight():
     candidates = [
-        FishCandidate("large", 10**400),
-        FishCandidate("tiny", Decimal("1e-500")),
+        FishCandidate("large", 10**37),
+        FishCandidate("tiny", Decimal("1e-38")),
     ]
-    total_expected = 10**900 + 1
+    total_expected = 10**75 + 1
     tickets = iter([total_expected - 2, total_expected - 1])
 
     def next_ticket(total):
@@ -179,3 +179,33 @@ def test_engine_uses_snapshot_of_candidates_and_settings(weights):
         result.fish_id = "changed"
     assert result.fish_id == "original"
     assert settings_engine.draw().fish_id == "sample_a"
+
+
+@pytest.mark.parametrize(
+    "weight",
+    [
+        10**38,
+        Decimal("1e-100000"),
+        Decimal("10000000000000000000000000000000000000.1"),
+    ],
+)
+def test_extreme_weights_fail_before_fraction_conversion(weight, monkeypatch):
+    def unexpected_conversion(*args):
+        pytest.fail("Invalid weights must be rejected before Fraction conversion")
+
+    monkeypatch.setattr("fishing_game.service.fishing.Fraction", unexpected_conversion)
+    with pytest.raises(InputValidationError):
+        FishingEngine([FishCandidate("sample", weight)])
+
+
+def test_candidate_limit_applies_even_to_zero_weights():
+    candidates = (
+        FishCandidate(f"sample{i}", int(i == 0)) for i in range(MAX_FISH_CANDIDATES + 1)
+    )
+    with pytest.raises(InputValidationError, match="Too many"):
+        FishingEngine(candidates)
+
+
+def test_invalid_random_source_fails_during_construction():
+    with pytest.raises(InputValidationError, match="callable"):
+        FishingEngine([FishCandidate("sample", 1)], randbelow=42)

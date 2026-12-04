@@ -36,6 +36,17 @@ def require_non_negative_int(value: object) -> int:
     return value
 
 
+# Consecutive non-negative integers within DynamoDB Number's 38-digit precision.
+MAX_STORAGE_INTEGER = 10**38 - 1
+
+
+def require_storage_int(value: object) -> int:
+    value = require_non_negative_int(value)
+    if value > MAX_STORAGE_INTEGER:
+        raise InputValidationError("Integer exceeds the storage limit")
+    return value
+
+
 def require_finite_number(value: object) -> Number:
     if isinstance(value, bool):
         raise InputValidationError("Expected a finite number")

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from fishing_game.common.errors import InputValidationError, InternalProcessingError
 from fishing_game.common.validation import (
     require_identifier,
-    require_non_negative_int,
+    require_storage_int,
     require_type,
 )
 from fishing_game.model.identifiers import UserId
@@ -28,8 +28,8 @@ class UpgradeTransition:
 
     def __post_init__(self) -> None:
         try:
-            require_non_negative_int(self.next_state)
-            cost = require_non_negative_int(self.cost)
+            require_storage_int(self.next_state)
+            cost = require_storage_int(self.cost)
         except InputValidationError:
             raise InternalProcessingError("Invalid server upgrade policy") from None
         if cost == 0:

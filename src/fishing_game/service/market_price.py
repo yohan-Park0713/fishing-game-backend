@@ -6,7 +6,7 @@ from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 from fishing_game.common.errors import DataConflictError, ResourceNotFoundError
 from fishing_game.common.validation import (
     require_identifier,
-    require_non_negative_int,
+    require_storage_int,
     require_type,
 )
 from fishing_game.model.market_price import (
@@ -59,7 +59,7 @@ class MarketService:
         """Refresh from a trusted server-supplied supply snapshot and cycle."""
         fish_id = require_identifier(fish_id)
         supply = require_market_integer(supply)
-        cycle_id = require_non_negative_int(cycle_id)
+        cycle_id = require_storage_int(cycle_id)
         policy = self._policies.get(fish_id)
         current = self._repository.get_market_quote(fish_id)
         if policy is None or current is None:

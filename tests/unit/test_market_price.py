@@ -10,7 +10,7 @@ from fishing_game.common.errors import (
     ResourceNotFoundError,
 )
 from fishing_game.config.balance import BalanceSettings
-from fishing_game.model.market_price import MAX_MARKET_INPUT, MarketQuote
+from fishing_game.model.market_price import MAX_MARKET_INPUT, MarketPolicy, MarketQuote
 from fishing_game.service.market_price import MarketService, calculate_price
 
 
@@ -171,3 +171,8 @@ def test_unchanged_price_advances_cycle_and_stale_version_cannot_overwrite(
             MarketQuote(fish_id, 90, 1, 2), expected_version=0
         )
     assert game_repository.get_market_quote(fish_id) == first
+
+
+def test_wrong_balance_settings_type_is_a_domain_error():
+    with pytest.raises(InputValidationError, match="Unexpected input type"):
+        MarketPolicy.from_balance({})

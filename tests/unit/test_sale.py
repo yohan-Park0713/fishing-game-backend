@@ -10,6 +10,7 @@ from fishing_game.common.errors import (
     InternalProcessingError,
     ResourceNotFoundError,
 )
+from fishing_game.common.validation import MAX_STORAGE_INTEGER
 from fishing_game.model.identifiers import UserId
 from fishing_game.model.sale import SaleRequest
 from fishing_game.service.sale import SaleService
@@ -37,15 +38,16 @@ def test_sale_debits_inventory_and_pays_exact_amount(
 
 
 def test_large_integer_price_is_exact(sale_repository, seller, fish_id):
-    price = 10**100 + 3
+    price = 10**37 + 3
     sale_repository.set_unit_price(fish_id, price)
     result = SaleService(sale_repository).sell(SaleRequest(seller, fish_id, 3))
-    assert result.total_amount == 3 * 10**100 + 9
-    assert sale_repository.snapshot()[1][seller] == 3 * 10**100 + 19
+    assert result.total_amount == 3 * 10**37 + 9
+    assert sale_repository.snapshot()[1][seller] == 3 * 10**37 + 19
 
 
 @pytest.mark.parametrize(
-    "quantity", [-1, 0, True, False, 1.0, 1.5, "2", None, Decimal("2")]
+    "quantity",
+    [MAX_STORAGE_INTEGER + 1, -1, 0, True, False, 1.0, 1.5, "2", None, Decimal("2")],
 )
 def test_invalid_quantities(seller, fish_id, quantity):
     with pytest.raises(InputValidationError):
@@ -81,7 +83,18 @@ def test_sale_input_has_no_client_price_or_payout(sale_repository, seller, fish_
 
 
 @pytest.mark.parametrize(
-    "price", [0, -1, True, 1.0, "5", Decimal("5"), float("nan"), float("inf")]
+    "price",
+    [
+        MAX_STORAGE_INTEGER + 1,
+        0,
+        -1,
+        True,
+        1.0,
+        "5",
+        Decimal("5"),
+        float("nan"),
+        float("inf"),
+    ],
 )
 def test_invalid_server_price_leaves_state_unchanged(
     sale_repository, seller, fish_id, price
@@ -141,4 +154,34 @@ def test_commit_failure_does_not_publish_either_change(
     sale_repository.fail_before_publish = True
     with pytest.raises(InternalProcessingError, match="Test commit failure"):
         SaleService(sale_repository).sell(SaleRequest(seller, fish_id, 2))
+    assert sale_repository.snapshot() == before
+
+
+def test_sale_overflow_from_valid_quantity_and_unit_price(
+    sale_repository, seller, fish_id
+):
+    sale_repository.set_unit_price(fish_id, MAX_STORAGE_INTEGER)
+    before = sale_repository.snapshot()
+    with pytest.raises(InputValidationError, match="storage limit"):
+        SaleService(sale_repository).sell(SaleRequest(seller, fish_id, 2))
+    assert sale_repository.snapshot() == before
+
+
+def test_accumulated_balance_limit_is_checked_at_commit(
+    sale_repository, seller, fish_id
+):
+    sale_repository.set_balance(seller, MAX_STORAGE_INTEGER - 101)
+    SaleService(sale_repository).sell(SaleRequest(seller, fish_id, 1))
+    before = sale_repository.snapshot()
+    assert before[1][seller] == MAX_STORAGE_INTEGER
+    with pytest.raises(DataConflictError, match="balance storage limit"):
+        SaleService(sale_repository).sell(SaleRequest(seller, fish_id, 1))
+    assert sale_repository.snapshot() == before
+
+
+def test_sale_requires_existing_balance(sale_repository, seller, fish_id):
+    sale_repository.set_balance(seller, None)
+    before = sale_repository.snapshot()
+    with pytest.raises(ResourceNotFoundError, match="balance not found"):
+        SaleService(sale_repository).sell(SaleRequest(seller, fish_id, 1))
     assert sale_repository.snapshot() == before

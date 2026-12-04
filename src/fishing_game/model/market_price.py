@@ -9,6 +9,8 @@ from fishing_game.common.validation import (
     require_finite_number,
     require_identifier,
     require_non_negative_int,
+    require_storage_int,
+    require_type,
 )
 from fishing_game.config.balance import BalanceSettings
 
@@ -77,7 +79,7 @@ class MarketPolicy:
 
     @classmethod
     def from_balance(cls, settings: BalanceSettings) -> "MarketPolicy":
-        values = settings.values
+        values = require_type(settings, BalanceSettings).values
         try:
             return cls(
                 base_price=values["base_price"],
@@ -101,5 +103,5 @@ class MarketQuote:
     def __post_init__(self) -> None:
         require_identifier(self.fish_id)
         require_market_price(self.price)
-        require_non_negative_int(self.version)
-        require_non_negative_int(self.cycle_id)
+        require_storage_int(self.version)
+        require_storage_int(self.cycle_id)

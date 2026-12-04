@@ -5,7 +5,7 @@ from fishing_game.common.errors import (
     InternalProcessingError,
     ResourceNotFoundError,
 )
-from fishing_game.common.validation import require_non_negative_int, require_type
+from fishing_game.common.validation import require_storage_int, require_type
 from fishing_game.model.upgrade import UpgradeRequest, UpgradeResult, UpgradeTransition
 from fishing_game.repository.upgrade import UpgradeRepository
 
@@ -22,7 +22,7 @@ class UpgradeService:
         if current_state is None:
             raise ResourceNotFoundError("Upgrade target not found")
         try:
-            current_state = require_non_negative_int(current_state)
+            current_state = require_storage_int(current_state)
         except InputValidationError:
             raise InternalProcessingError("Invalid stored upgrade state") from None
 

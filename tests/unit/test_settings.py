@@ -66,3 +66,8 @@ def test_empty_balance_settings_do_not_supply_defaults():
 def test_balance_settings_reject_invalid_values(values):
     with pytest.raises(InputValidationError):
         BalanceSettings(values)
+
+
+def test_runtime_settings_reject_wrong_environment_type():
+    with pytest.raises(InputValidationError, match="Unexpected input type"):
+        RuntimeSettings.from_env([])

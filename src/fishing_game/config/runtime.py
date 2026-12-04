@@ -26,7 +26,7 @@ class RuntimeSettings:
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "RuntimeSettings":
-        source = os.environ if environ is None else environ
+        source = os.environ if environ is None else require_type(environ, Mapping)
         raw_level = require_type(source.get("FISHING_LOG_LEVEL", LogLevel.INFO), str)
         try:
             level = LogLevel(raw_level.strip().upper())

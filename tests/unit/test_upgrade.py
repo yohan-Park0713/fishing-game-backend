@@ -10,6 +10,7 @@ from fishing_game.common.errors import (
     InternalProcessingError,
     ResourceNotFoundError,
 )
+from fishing_game.common.validation import MAX_STORAGE_INTEGER
 from fishing_game.model.identifiers import UserId
 from fishing_game.model.upgrade import UpgradeRequest, UpgradeTransition
 from fishing_game.service.upgrade import UpgradeService
@@ -77,14 +78,26 @@ def test_invalid_identifiers(seller, target_id, value):
 
 
 @pytest.mark.parametrize(
-    "cost", [0, -1, True, 1.5, "2", None, Decimal("2"), float("nan"), float("inf")]
+    "cost",
+    [
+        MAX_STORAGE_INTEGER + 1,
+        0,
+        -1,
+        True,
+        1.5,
+        "2",
+        None,
+        Decimal("2"),
+        float("nan"),
+        float("inf"),
+    ],
 )
 def test_invalid_cost_rejected(cost):
     with pytest.raises(InternalProcessingError):
         UpgradeTransition(2, cost)
 
 
-@pytest.mark.parametrize("state", [-1, True, 1.5, "2"])
+@pytest.mark.parametrize("state", [MAX_STORAGE_INTEGER + 1, -1, True, 1.5, "2"])
 def test_invalid_server_next_state_rejected(state):
     with pytest.raises(InternalProcessingError):
         UpgradeTransition(state, 7)
@@ -149,3 +162,12 @@ def test_commit_failure_does_not_publish_either_change(
         UpgradeService(game_repository).upgrade(UpgradeRequest(seller, target_id))
     assert game_repository.get_upgrade_state(seller, target_id) == 0
     assert game_repository.snapshot() == before
+
+
+def test_upgrade_requires_existing_balance(game_repository, seller, target_id):
+    game_repository.set_balance(seller, None)
+    before = game_repository.snapshot()
+    with pytest.raises(ResourceNotFoundError, match="balance not found"):
+        UpgradeService(game_repository).upgrade(UpgradeRequest(seller, target_id))
+    assert game_repository.snapshot() == before
+    assert game_repository.get_upgrade_state(seller, target_id) == 0

@@ -22,9 +22,11 @@ class UpgradeRepository(Protocol):
 
         Require the target to exist at the quoted state, server policy to
         still permit the quoted next state and cost, and the live balance to
-        cover that cost. Apply a delta to the balance shared with sales.
+        cover that cost. Require an existing balance in the storage range and
+        debit that same balance shared with sales. Do not create a balance.
 
-        Report a missing target, changed state/policy, or insufficient funds
+        Report a missing target or balance, changed state/policy, or
+        insufficient funds
         with ResourceNotFoundError, DataConflictError, or
         InsufficientBalanceError respectively, without publishing writes.
         Return only after the upgrade commits.

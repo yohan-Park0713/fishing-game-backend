@@ -3,6 +3,7 @@
 import secrets
 from bisect import bisect_right
 from collections.abc import Callable, Iterable
+from decimal import Decimal
 from fractions import Fraction
 from math import lcm
 
@@ -10,6 +11,10 @@ from fishing_game.common.errors import InputValidationError, InternalProcessingE
 from fishing_game.common.validation import require_type
 from fishing_game.config.balance import BalanceSettings
 from fishing_game.model.fishing import FishCandidate, FishingResult
+
+MAX_FISH_CANDIDATES = 1024
+_MAX_WEIGHT_MAGNITUDE = 10**38
+_MAX_WEIGHT_DIGITS = 38
 
 
 class FishingEngine:
@@ -20,10 +25,14 @@ class FishingEngine:
         randbelow: Callable[[int], int] | None = None,
     ) -> None:
         """Use OS randomness by default. Only trusted tests inject randbelow."""
+        if randbelow is not None and not callable(randbelow):
+            raise InputValidationError("Expected a callable fishing random source")
         seen: set[str] = set()
         fish_ids: list[str] = []
         weights: list[Fraction] = []
-        for candidate in require_type(candidates, Iterable):
+        for count, candidate in enumerate(require_type(candidates, Iterable), start=1):
+            if count > MAX_FISH_CANDIDATES:
+                raise InputValidationError("Too many fishing candidates")
             candidate = require_type(candidate, FishCandidate)
             if candidate.fish_id in seen:
                 raise InputValidationError("Duplicate fishing candidate identifier")
@@ -32,10 +41,23 @@ class FishingEngine:
                 continue
 
             weight = candidate.weight
-            # Interpret a float as its shortest round-trip decimal representation.
-            weights.append(
-                Fraction(str(weight) if isinstance(weight, float) else weight)
+            if weight >= _MAX_WEIGHT_MAGNITUDE:
+                raise InputValidationError(
+                    "Fishing weight exceeds the calculation limit"
+                )
+            # A float uses its shortest round-trip decimal representation.
+            decimal_weight = Decimal(
+                str(weight) if isinstance(weight, float) else weight
             )
+            digits = decimal_weight.as_tuple()
+            if (
+                digits.exponent < -_MAX_WEIGHT_DIGITS
+                or len(digits.digits) > _MAX_WEIGHT_DIGITS
+            ):
+                raise InputValidationError(
+                    "Fishing weight exceeds the supported precision"
+                )
+            weights.append(Fraction(decimal_weight))
             fish_ids.append(candidate.fish_id)
 
         if not seen:

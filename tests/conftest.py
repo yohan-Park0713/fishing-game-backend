@@ -9,6 +9,7 @@ from fishing_game.common.errors import (
     InternalProcessingError,
     ResourceNotFoundError,
 )
+from fishing_game.common.validation import MAX_STORAGE_INTEGER, require_storage_int
 from fishing_game.config.balance import BalanceSettings
 from fishing_game.model.identifiers import UserId
 from fishing_game.model.market_price import MarketPolicy, MarketQuote
@@ -58,6 +59,19 @@ class InMemoryGameRepository:
         with self._lock:
             self._prices[fish_id] = price
 
+    def set_balance(self, user_id, balance):
+        with self._lock:
+            balances = self._state[1]
+            if balance is None:
+                del balances[user_id]
+            else:
+                balances[user_id] = balance
+
+    def _balance(self, balances, user_id):
+        if user_id not in balances:
+            raise ResourceNotFoundError("User balance not found")
+        return require_storage_int(balances[user_id])
+
     def snapshot(self):
         with self._lock:
             inventory, balances, upgrade_states = self._state
@@ -75,6 +89,10 @@ class InMemoryGameRepository:
                 raise ResourceNotFoundError("Inventory item not found")
             if inventory[key] < request.quantity:
                 raise InsufficientInventoryError("Insufficient inventory")
+
+            balance = self._balance(balances, request.user_id)
+            if balance > MAX_STORAGE_INTEGER - sale.total_amount:
+                raise DataConflictError("Sale would exceed the balance storage limit")
 
             new_inventory = inventory.copy()
             new_inventory[key] -= request.quantity
@@ -108,7 +126,8 @@ class InMemoryGameRepository:
                 != upgrade.transition
             ):
                 raise DataConflictError("Upgrade policy changed")
-            if balances[request.user_id] < upgrade.transition.cost:
+            balance = self._balance(balances, request.user_id)
+            if balance < upgrade.transition.cost:
                 raise InsufficientBalanceError("Insufficient upgrade balance")
 
             new_states = upgrade_states.copy()
@@ -152,8 +171,15 @@ def game_repository(seller, other_user, fish_id, target_id):
         | {fish_id: MarketQuote(fish_id, prices.values[fish_id], 0, 0)},
         inventory={(seller, fish_id): 5, (other_user, fish_id): 9},
         balances={seller: 10, other_user: 40},
-        upgrade_states={(seller, target_id): 0, (other_user, target_id): 4},
-        transitions={(target_id, 0): UpgradeTransition(2, costs.values[target_id])},
+        upgrade_states={
+            (seller, target_id): 0,
+            (seller, "another-target"): 0,
+            (other_user, target_id): 4,
+        },
+        transitions={
+            (target_id, 0): UpgradeTransition(2, costs.values[target_id]),
+            ("another-target", 0): UpgradeTransition(2, costs.values[target_id]),
+        },
     )
 
 
