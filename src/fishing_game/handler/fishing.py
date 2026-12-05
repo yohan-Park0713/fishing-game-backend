@@ -1,5 +1,24 @@
 """Fishing outcome Lambda entry point."""
 
+from fishing_game.common.structured_logging import Operation
+from fishing_game.handler.request import UserRequest
+from fishing_game.handler.runtime import FishingRuntime, dispatch_user, render_integer
+from fishing_game.model.identifiers import RequestId
 
-def lambda_handler(event: object, context: object) -> None:
-    raise NotImplementedError("Fishing outcome rules and contracts are pending")
+
+def lambda_handler(
+    event: object, context: object, *, runtime: FishingRuntime | None = None
+) -> dict:
+    def execute(deps: FishingRuntime, request: UserRequest, trace: RequestId) -> dict:
+        result, quantity = deps.service().fish(
+            request.user.user_id,
+            key=request.idempotency_key,
+            request_id=trace,
+            engine=deps.engine,
+            reward_quantity=deps.reward_quantity,
+        )
+        return {"fishId": result.fish_id, "quantity": render_integer(quantity)}
+
+    return dispatch_user(
+        event, context, operation=Operation.FISHING, runtime=runtime, execute=execute
+    )

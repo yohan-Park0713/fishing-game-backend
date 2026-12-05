@@ -1,6 +1,6 @@
 # 멀티플레이 낚시 게임 백엔드
 
-Python 3.13, AWS Lambda, DynamoDB를 위한 초기 프로젝트입니다. 낚시 판정, 판매, 업그레이드, 시세 계산의 진입점은 사양 확정 전 호출 시 `NotImplementedError`를 발생시킵니다.
+Python 3.13, AWS Lambda, DynamoDB 기반 낚시 게임 백엔드입니다.
 
 ## 로컬 개발
 
@@ -78,7 +78,7 @@ Step 7.2는 키·숫자 매핑과 로컬 요청 검증부터 시작합니다. Le
 
 ## Step 8 DynamoDB 쓰기 실행
 
-내부 조립 지점에서 같은 설정과 주입 클라이언트로 `DynamoDBReader`, `DynamoDBTransactions`, `DynamoDBExecutor`를 만들고 `DynamoDBGameService`에 전달합니다. 이 서비스의 낚시 보상, 판매, 업그레이드, 시세 갱신은 실제 `TransactWriteItems` 요청을 실행할 수 있습니다. Lambda 진입점 연결은 별도 작업입니다.
+내부 조립 지점에서 같은 설정과 주입 클라이언트로 `DynamoDBReader`, `DynamoDBTransactions`, `DynamoDBExecutor`를 만들고 `DynamoDBGameService`에 전달합니다. 이 서비스의 낚시 보상, 판매, 업그레이드, 시세 갱신은 실제 `TransactWriteItems` 요청을 실행할 수 있습니다.
 
 사용자 작업은 인증된 내부 사용자와 멱등성 키, 로그 추적 ID가 필요합니다. 낚시 보상 수량과 판매 집계 주기, 시세 정책은 신뢰된 서버 코드에서 제공합니다. 로컬 테스트는 Stubber와 인메모리 저장소로 실행합니다. [실행과 복구 설계](docs/database-design.md#step-8-트랜잭션-실행과-복구)
 
@@ -92,7 +92,7 @@ Step 7.2는 키·숫자 매핑과 로컬 요청 검증부터 시작합니다. Le
 
 `TransactWriteItems`에 조건 검사와 업무 변경을 묶어 재고 초과 판매와 잔액 초과 사용을 막았습니다. 동일 낚시 키로 두 호출이 성공 응답을 받았지만 보상은 한 번만 지급됐습니다. 동시 판매 수익과 업그레이드 비용이 모두 잔액에 반영됐으며, 판매와 시세 마감이 경합한 이번 실행에서는 시세가 갱신되고 거부된 판매의 재고·잔액·공급량이 유지됐습니다. [실제 검증 환경과 상세 결과](docs/aws-validation.md#step-854-실제-aws-검증-결과)
 
-Lambda 핸들러 4개 구현, 인증과 외부 API 연동, Lambda 호출 경로 검증이 남아 있습니다. 대규모 부하 테스트는 수행하지 않았고, 운영 경제 수치는 미확정입니다.
+실제 인증과 외부 API 연동, 배포된 Lambda 호출 경로 검증이 남아 있습니다. 대규모 부하 테스트는 수행하지 않았고, 운영 경제 수치는 미확정입니다.
 
 ## Step 8.5.5 테스트 데이터 정리
 
@@ -104,4 +104,15 @@ Lambda 핸들러 4개 구현, 인증과 외부 API 연동, Lambda 호출 경로 
 
 `handler/authentication.py`, `request.py`, `processing.py`가 인증된 사용자·내부 작업 모델, 원본 JSON 검증, 요청별 추적 ID, 전송 방식과 독립적인 응답을 제공합니다. 공개 요청은 신뢰된 인증 어댑터가 제공한 사용자만 사용하며, 시세 갱신은 별도 내부 요청 처리 경로를 사용합니다.
 
-임시 필드와 제한은 [API 계약 초안](docs/api-contract.md#step-91-공통-요청-처리의-임시-계약)에 정리했습니다. Step 9.2에서 네 Lambda 스텁에 처리 계층과 서비스 호출을 연결하며, 실제 REST·WebSocket 인증 정보 전달과 스케줄 호출 권한은 팀 합의가 필요합니다.
+임시 필드와 제한은 [API 계약 초안](docs/api-contract.md#step-91-공통-요청-처리의-임시-계약)에 정리했습니다. 실제 REST·WebSocket 인증 정보 전달과 스케줄 호출 권한은 팀 합의가 필요합니다.
+
+## Step 9.2 Lambda 진입점
+
+| 작업 | Python 진입점 |
+| --- | --- |
+| 낚시 | `fishing_game.handler.fishing.lambda_handler` |
+| 판매 | `fishing_game.handler.sell.lambda_handler` |
+| 업그레이드 | `fishing_game.handler.upgrade.lambda_handler` |
+| 시세 갱신 | `fishing_game.handler.market_price.lambda_handler` |
+
+공통 검증을 통과한 요청을 `DynamoDBGameService`에 전달합니다. `FISHING_DYNAMODB_TABLE`과 `FISHING_DYNAMODB_REGION`을 사용하며, 전용 리전이 없으면 `AWS_REGION`을 읽습니다. 첫 승인 요청에서만 기본 클라이언트를 생성해 실행 환경에서 재사용합니다. 인증 어댑터와 서버 정책은 신뢰된 조립 코드가 주입해야 합니다. 현재 두 인자만 받는 배포 경로는 인증을 거부하며, 환경변수로 우회할 수 없습니다. [호출 예시와 임시 응답 계약](docs/api-contract.md#step-92-lambda-호출-예시와-응답-후보)

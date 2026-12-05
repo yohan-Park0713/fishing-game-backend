@@ -7,7 +7,7 @@
 | 업그레이드 | `fishing_game.handler.upgrade.lambda_handler` |
 | 시세 계산 | `fishing_game.handler.market_price.lambda_handler` |
 
-함수 경로는 프로젝트 내부 진입점입니다. 네 함수 모두 Lambda의 `event`, `context` 두 인자를 받으며 현재는 `NotImplementedError`를 발생시킵니다.
+함수 경로는 프로젝트 내부 진입점입니다. 네 함수 모두 Lambda의 `event`, `context` 두 인자를 받으며 인증 또는 내부 인가 어댑터가 조립되지 않은 경우 요청을 거부합니다.
 
 미확정 항목은 호출 방식, 경로와 메서드, 이벤트 및 응답 형식, 호출자 식별 정보, 입력 검증 기준, 오류 형식과 상태 코드, 요청 재시도와 멱등성 계약입니다.
 
@@ -98,3 +98,29 @@
 공통 응답 필드는 내부 `request_id`, `ok`, 성공 데이터 `data`와 실패 코드 `error_code`입니다. 인증 실패, 입력 오류, 자원 없음, 상태 충돌, 잔액·재고 부족을 각각 구분합니다. 일시적 오류 `temporarily_unavailable`과 커밋 성공 여부를 확인할 수 없는 `commit_outcome_unknown`도 별도로 반환합니다. 커밋 결과가 불확실하면 동일 업무 멱등성 키를 보존합니다. 예외 메시지와 스택 추적은 응답에 포함하지 않습니다.
 
 외부 필드명, 멱등성 키 전달 위치, HTTP 상태·WebSocket 응답 직렬화는 미확정입니다. REST 인증 증거의 전달 방식과 WebSocket 메시지별 인증 또는 서버 측 연결 매핑은 팀 합의가 필요합니다. 외부 이벤트의 필드만으로 내부 호출을 인가하지 않으며, 실제 IAM 및 EventBridge 권한은 C 담당 범위입니다.
+
+## Step 9.2 Lambda 호출 예시와 응답 후보
+
+| 진입점 모듈 | 서버 조립 입력 | 테스트 호출의 임시 이벤트 |
+| --- | --- | --- |
+| `handler.fishing` | `FishingRuntime`, 사용자 인증, 서버 낚시 엔진·보상 제공자 | `{"body":"{}","idempotencyKey":"cast-1"}` |
+| `handler.sell` | `SaleRuntime`, 사용자 인증, 서버 판매 집계 주기 | `{"body":"{\"fishId\":\"fish\",\"quantity\":2}","idempotencyKey":"sale-1"}` |
+| `handler.upgrade` | `UserRuntime`, 사용자 인증 | `{"body":"{\"targetId\":\"rod\"}","idempotencyKey":"upgrade-1"}` |
+| `handler.market_price` | `MarketRuntime`, 내부 호출 인가, 서버 작업과 시세 정책 | `{}`는 호출 컨텍스트로 인가 가능한 테스트의 예시입니다. 공개 이벤트 속성에는 권한이 없습니다. |
+
+로컬에서는 각 모듈의 `lambda_handler(event, context, runtime=runtime)`를 호출합니다. 예시에서 `runtime`과 인증 증거는 테스트 코드가 제공하며, 배포 어댑터를 주입하지 않은 호출은 `authentication_required`를 반환합니다. 사용자 어댑터에는 본문·멱등성 키를 뺀 이벤트 메타데이터와 Lambda 컨텍스트를 증거 후보로 전달합니다. 전달된 값 자체에 권한을 부여하지 않습니다. 시세 인가 어댑터는 신뢰된 경로를 확인하고 대상과 주기를 선택합니다. 판매 단가와 시세 공급량은 저장소, 업그레이드 비용은 서버 정책에서 결정합니다.
+
+임시 응답 예시는 `{"request_id":"<server UUID>","ok":true,"data":{"fishId":"fish","quantity":"2"},"error_code":null}`입니다. 성공 결과는 필요한 필드만 추출하고 엄격한 JSON 직렬화 가능성을 검사합니다. 수량·단가·비용·상태·버전·주기 등 정수는 10진 문자열로 반환합니다. 정수값 Decimal은 손실 없이 변환하며 분수값은 잘못된 서버 결과로 거부합니다. Godot의 JSON 숫자 변환과 IEEE 754 binary64 기반 구현 사이의 정수 상호 운용 범위는 고려가 필요합니다. 응답을 클라이언트에서 숫자로 바꿀 때는 대상 타입이 전체 값을 표현할 수 있는지 확인해야 합니다. 판매 요청의 `quantity`는 이 임시 계약에서 JSON 정수입니다. [Godot JSON](https://docs.godotengine.org/en/stable/classes/class_json.html) · [RFC 8259 숫자](https://www.rfc-editor.org/rfc/rfc8259#section-6)
+
+`commit_outcome_unknown`에 한해 사용자 작업에는 `retry: "same_idempotency_key"`, 시세 작업에는 `retry: "same_market_cycle"`을 반환합니다. 사용자 작업의 재요청은 같은 키와 같은 업무 입력을 유지합니다. 응답은 HTTP 상태나 WebSocket 프레임으로 포장하지 않습니다. WebSocket Lambda 반환값의 클라이언트 전달은 별도 연동이며, 외부 이벤트 형식·인증과 응답 스키마는 팀 합의 후 정합니다.
+
+### 게임 연동에 필요한 추가 기능
+
+| 기능 | 연동 시 결정할 범위 |
+| --- | --- |
+| 최초 사용자 초기화 | 인증된 주체별 최초 생성의 멱등성, 초기 잔액·인벤토리·업그레이드 정책, 중복 가입 처리 |
+| 인벤토리 조회 | 소유권 범위, 페이지 처리, 갱신 직후 일관성과 빈 인벤토리 표시 |
+| 현재 잔액 조회 | 인증 주체 범위, 커밋 직후 일관성, 정수 문자열 응답 |
+| 현재 시세 조회 | 서버 견적과 버전 노출 여부, 읽기 일관성 및 갱신 알림의 책임 |
+
+이 조회와 초기화는 새 Lambda 기능으로 구현하지 않았습니다. 현재 Reader와 설계 계약을 재사용할 수 있는 범위를 검토한 목록입니다.

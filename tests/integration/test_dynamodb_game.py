@@ -8,6 +8,9 @@ from botocore.stub import ANY, Stubber
 from fishing_game.common.errors import DataConflictError
 from fishing_game.common.structured_logging import Operation
 from fishing_game.config.dynamodb import DynamoDBSettings
+from fishing_game.handler import sell
+from fishing_game.handler.authentication import AuthenticatedUser
+from fishing_game.handler.runtime import SaleRuntime
 from fishing_game.model.fishing import FishCandidate
 from fishing_game.model.identifiers import RequestId, UserId
 from fishing_game.model.market_price import MarketQuote
@@ -263,3 +266,45 @@ def test_market_cannot_skip_an_earlier_unsettled_cycle(setup_game, market_policy
     )
     with pytest.raises(DataConflictError, match="Earlier market cycles"):
         game.refresh_market("fish", cycle_id=6, policy=market_policy)
+
+
+def test_sale_lambda_replays_and_rejects_same_key_with_different_payload(setup_game):
+    game, stub, builder = setup_game
+    context = object()
+    cycles = iter([5, 6, 6])
+    runtime = SaleRuntime(
+        authenticate=lambda evidence: (
+            AuthenticatedUser(USER) if evidence.lambda_context is context else None
+        ),
+        service=lambda: game,
+        supply_cycle=lambda: next(cycles),
+    )
+    event = {"body": '{"fishId":"fish","quantity":2}', "idempotencyKey": "handler-key"}
+    work = OperationContext.for_request(
+        USER, Operation.SELL, "handler-key", RequestId(), fish_id="fish", quantity=2
+    )
+    sale = SaleResult(SaleRequest(USER, "fish", 2), 101)
+    expect_result(stub, work)
+    expect_get(
+        stub, "MARKET#fish", "QUOTE", {"price": 101, "version": 1, "cycle_id": 4}
+    )
+    stub.add_response(
+        "transact_write_items",
+        {},
+        builder.build_sale(work, sale, cycle_id=5) | {"ClientRequestToken": ANY},
+    )
+    first = sell.lambda_handler(event, context, runtime=runtime)
+    assert first["ok"] and first["data"]["totalAmount"] == "202"
+
+    result = {"fish_id": "fish", "quantity": 2, "unit_price": 101, "total_amount": 202}
+    expect_result(stub, work, result)
+    replay = sell.lambda_handler(event, context, runtime=runtime)
+    assert replay["ok"] and replay["data"] == first["data"]
+    assert replay["request_id"] != first["request_id"]
+
+    expect_result(stub, work, result)
+    mismatch = event | {"body": '{"fishId":"fish","quantity":3}'}
+    assert (
+        sell.lambda_handler(mismatch, context, runtime=runtime)["error_code"]
+        == "data_conflict"
+    )
