@@ -5,6 +5,7 @@ import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 
 from fishing_game.common.errors import DataConflictError, InternalProcessingError
+from fishing_game.repository.dynamodb_budget import invocation_budget
 from fishing_game.repository.dynamodb_errors import DynamoDBTransientError
 from fishing_game.repository.dynamodb_executor import (
     CommitOutcomeUnknownError,
@@ -152,3 +153,62 @@ def test_deadline_prevents_another_attempt_and_reports_ambiguity():
 
 def test_sdk_retry_recommendation_has_no_hidden_retries():
     assert transaction_client_config().retries["total_max_attempts"] == 1
+
+
+def unknown_503():
+    return ClientError(
+        {
+            "Error": {"Code": "SyntheticUnclassifiedFailure"},
+            "ResponseMetadata": {"HTTPStatusCode": 503},
+        },
+        "TransactWriteItems",
+    )
+
+
+def test_unclassified_503_recovers_confirmed_result_before_resending():
+    client = Mock()
+    client.transact_write_items.side_effect = unknown_503()
+    recover = Mock(return_value={"version": 3})
+    result = DynamoDBExecutor(client).execute(
+        {"TransactItems": []}, {"version": 2}, recover=recover
+    )
+    assert result == {"version": 3}
+    client.transact_write_items.assert_called_once()
+    recover.assert_called_once()
+
+
+def test_unclassified_503_and_unavailable_recovery_preserve_token_and_uncertainty():
+    client = Mock()
+    client.transact_write_items.side_effect = unknown_503()
+    recover = Mock(side_effect=DynamoDBTransientError("private"))
+    executor = DynamoDBExecutor(client, sleep=Mock(), jitter=lambda: 0)
+    with pytest.raises(CommitOutcomeUnknownError):
+        executor.execute(
+            {"TransactItems": [{"Update": {"marker": 1}}]}, True, recover=recover
+        )
+    assert recover.call_count == 3
+    sends = [call.kwargs for call in client.transact_write_items.call_args_list]
+    assert len(sends) == 3 and all(send == sends[0] for send in sends)
+
+
+def test_lambda_budget_blocks_pre_send_and_preserves_post_send_uncertainty():
+    client = Mock()
+    executor = DynamoDBExecutor(client)
+    recover = Mock()
+    with invocation_budget(lambda: 100):
+        with pytest.raises(DynamoDBTransientError):
+            executor.execute({"TransactItems": []}, True, recover=recover)
+    client.transact_write_items.assert_not_called()
+    remaining = 3000
+
+    def send(**kwargs):
+        nonlocal remaining
+        remaining = 100
+        raise unknown_503()
+
+    client.transact_write_items.side_effect = send
+    with invocation_budget(lambda: remaining):
+        with pytest.raises(CommitOutcomeUnknownError):
+            executor.execute({"TransactItems": []}, True, recover=recover)
+    client.transact_write_items.assert_called_once()
+    recover.assert_not_called()

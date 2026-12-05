@@ -33,6 +33,8 @@ from fishing_game.repository.dynamodb_mapping import encode_item
 
 _EXISTS = "attribute_exists(#pk)"
 _ABSENT = "attribute_not_exists(#pk)"
+SALE_STOCK_CONDITION = f"{_EXISTS} AND #qty >= :qty AND #qty <= :cap"
+UPGRADE_BALANCE_CONDITION = f"{_EXISTS} AND #balance >= :cost AND #balance <= :cap"
 
 
 class DynamoDBTransactions:
@@ -47,6 +49,7 @@ class DynamoDBTransactions:
         names: dict[str, str] | None = None,
         values: dict | None = None,
         update: str | None = None,
+        return_old_on_failure: bool = False,
     ) -> tuple[Key, dict]:
         item = {
             "TableName": self._table,
@@ -54,6 +57,8 @@ class DynamoDBTransactions:
             "ConditionExpression": expression,
             "ExpressionAttributeNames": {"#pk": "PK", **(names or {})},
         }
+        if return_old_on_failure:
+            item["ReturnValuesOnConditionCheckFailure"] = "ALL_OLD"
         if values:
             item["ExpressionAttributeValues"] = encode_item(values)
         if update is not None:
@@ -137,7 +142,8 @@ class DynamoDBTransactions:
             ),
             self._condition(
                 inventory_key(request.user_id, request.fish_id),
-                f"{_EXISTS} AND #qty >= :qty AND #qty <= :cap",
+                SALE_STOCK_CONDITION,
+                return_old_on_failure=True,
                 names={"#qty": "quantity"},
                 values={":qty": quantity, ":cap": MAX_STORAGE_INTEGER},
                 update="SET #qty = #qty - :qty",
@@ -204,7 +210,8 @@ class DynamoDBTransactions:
         return self._request(
             self._condition(
                 user_key(request.user_id),
-                f"{_EXISTS} AND #balance >= :cost AND #balance <= :cap",
+                UPGRADE_BALANCE_CONDITION,
+                return_old_on_failure=True,
                 names={"#balance": "balance"},
                 values={":cost": transition.cost, ":cap": MAX_STORAGE_INTEGER},
                 update="SET #balance = #balance - :cost",

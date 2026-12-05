@@ -104,7 +104,7 @@ def test_sale_passes_validated_command_and_preserves_large_amount():
         "totalAmount": str(2 * price),
     }
     assert service.sell.call_args.args == (command,)
-    assert service.sell.call_args.kwargs["cycle_id"] == 8
+    assert service.sell.call_args.kwargs["cycle_id"]() == 8
 
 
 def test_upgrade_projects_server_transition():
@@ -134,9 +134,10 @@ def test_market_ignores_public_values_and_uses_authorized_job():
     )
     service.refresh_market.assert_not_called()
     result = market_price.lambda_handler(forged, CONTEXT, runtime=runtime)
-    service.refresh_market.assert_called_once_with(
-        "trusted-fish", cycle_id=8, policy=POLICY
-    )
+    service.refresh_market.assert_called_once()
+    assert service.refresh_market.call_args.args == ("trusted-fish",)
+    assert service.refresh_market.call_args.kwargs["cycle_id"] == 8
+    assert service.refresh_market.call_args.kwargs["policy"]() == POLICY
     assert result["data"] == {
         "fishId": "trusted-fish",
         "price": "5",
@@ -226,10 +227,9 @@ def test_decimal_results_are_exact_or_rejected_within_handler():
         == "100000000000000000001"
     )
     service.fish.return_value = FishingResult("fish"), Decimal("1.01")
-    assert (
-        fishing.lambda_handler(event(), CONTEXT, runtime=runtime)["error_code"]
-        == "internal_error"
-    )
+    failed = fishing.lambda_handler(event(), CONTEXT, runtime=runtime)
+    assert failed["error_code"] == "committed_response_unavailable"
+    assert failed["retry"] == "same_idempotency_key" and failed["data"] is None
 
 
 def test_missing_environment_fails_before_creating_client(monkeypatch):

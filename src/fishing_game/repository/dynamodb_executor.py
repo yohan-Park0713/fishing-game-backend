@@ -13,15 +13,19 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from fishing_game.common.errors import (
+    CommittedResponseUnavailableError,
     DataConflictError,
     DomainError,
     InputValidationError,
     InternalProcessingError,
 )
 from fishing_game.common.validation import require_finite_number, require_type
+from fishing_game.repository.dynamodb_budget import has_io_budget, require_io_budget
 from fishing_game.repository.dynamodb_errors import (
     DynamoDBTransientError,
     cancellation_codes,
+    condition_failure,
+    is_http_server_error,
     map_dynamodb_error,
 )
 
@@ -79,6 +83,7 @@ class DynamoDBExecutor:
         self, request: dict, result: T, *, recover: Callable[[], T | None]
     ) -> T:
         # Every send receives a fresh copy of the same plan, even if a client hook mutates it.
+        require_io_budget()
         plan = deepcopy(request)
         plan["ClientRequestToken"] = uuid4().hex
         timeout = self._clock() + float(self._retry.timeout_seconds)
@@ -87,15 +92,21 @@ class DynamoDBExecutor:
             try:
                 self._client.transact_write_items(**deepcopy(plan))
             except (BotoCoreError, ClientError) as sdk_error:
-                error, retryable, ambiguous, check_result = self._classify(sdk_error)
+                error, retryable, ambiguous, check_result = self._classify(
+                    sdk_error, plan
+                )
             else:
                 return result
 
             uncertain |= ambiguous
-            if (check_result or uncertain) and self._clock() < timeout:
+            if (
+                (check_result or uncertain)
+                and self._clock() < timeout
+                and has_io_budget()
+            ):
                 try:
                     recovered = recover()
-                except DataConflictError:
+                except (DataConflictError, CommittedResponseUnavailableError):
                     raise
                 except DynamoDBTransientError:
                     if not (retryable or uncertain):
@@ -117,10 +128,12 @@ class DynamoDBExecutor:
             if not math.isfinite(jitter) or not 0 <= jitter <= 1:
                 raise InternalProcessingError("Invalid DynamoDB retry jitter")
             delay = ceiling * jitter
-            if self._clock() + delay >= timeout:
+            if self._clock() + delay >= timeout or not has_io_budget(
+                delay_seconds=delay
+            ):
                 break
             self._sleep(delay)
-            if self._clock() >= timeout:
+            if self._clock() >= timeout or not has_io_budget():
                 break
 
         if uncertain:
@@ -130,7 +143,7 @@ class DynamoDBExecutor:
         raise error from None
 
     @staticmethod
-    def _classify(error: Exception) -> tuple[DomainError, bool, bool, bool]:
+    def _classify(error: Exception, plan: dict) -> tuple[DomainError, bool, bool, bool]:
         mapped = map_dynamodb_error(error)
         if not isinstance(error, ClientError):
             transient = isinstance(mapped, DynamoDBTransientError)
@@ -139,6 +152,15 @@ class DynamoDBExecutor:
         code = error.response.get("Error", {}).get("Code")
         if code == "TransactionCanceledException":
             reasons = cancellation_codes(error)
+            if not reasons:
+                return (
+                    DataConflictError(
+                        "DynamoDB transaction canceled without a confirmed cause"
+                    ),
+                    False,
+                    False,
+                    True,
+                )
             # A business condition failure wins over transient cancellation reasons.
             retryable = bool(reasons) and reasons <= {
                 "TransactionConflict",
@@ -151,8 +173,25 @@ class DynamoDBExecutor:
                 "ProvisionedThroughputExceeded",
                 "ThrottlingError",
             }:
-                mapped = DataConflictError("DynamoDB transaction condition failed")
+                mapped = condition_failure(error, plan) or DataConflictError(
+                    "DynamoDB transaction condition failed"
+                )
             return mapped, retryable, False, True
+        if code in {
+            "AccessDeniedException",
+            "AccessDenied",
+            "ValidationException",
+            "IdempotentParameterMismatchException",
+            "ResourceNotFoundException",
+        }:
+            return mapped, False, False, False
+        if is_http_server_error(error):
+            return (
+                DynamoDBTransientError("DynamoDB temporarily unavailable"),
+                True,
+                True,
+                True,
+            )
         if code in {"ConditionalCheckFailedException", "TransactionConflictException"}:
             return mapped, code == "TransactionConflictException", False, True
         if isinstance(mapped, DynamoDBTransientError):

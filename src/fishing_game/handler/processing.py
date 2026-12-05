@@ -7,6 +7,7 @@ from time import perf_counter
 
 from fishing_game.common.errors import (
     AuthenticationError,
+    CommittedResponseUnavailableError,
     DataConflictError,
     ErrorCode,
     InputValidationError,
@@ -45,6 +46,7 @@ _ERRORS = {
     InsufficientInventoryError: ErrorCode.INSUFFICIENT_INVENTORY,
     DynamoDBTransientError: ErrorCode.TEMPORARILY_UNAVAILABLE,
     CommitOutcomeUnknownError: ErrorCode.COMMIT_OUTCOME_UNKNOWN,
+    CommittedResponseUnavailableError: ErrorCode.COMMITTED_RESPONSE_UNAVAILABLE,
 }
 
 

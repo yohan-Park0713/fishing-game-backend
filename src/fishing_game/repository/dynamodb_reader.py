@@ -7,6 +7,7 @@ from botocore.client import BaseClient
 from botocore.exceptions import BotoCoreError, ClientError
 
 from fishing_game.common.errors import (
+    CommittedResponseUnavailableError,
     DataConflictError,
     InputValidationError,
     InternalProcessingError,
@@ -17,6 +18,7 @@ from fishing_game.config.dynamodb import DynamoDBSettings
 from fishing_game.model.identifiers import UserId
 from fishing_game.model.market_price import MarketQuote
 from fishing_game.model.upgrade import UpgradeTransition
+from fishing_game.repository.dynamodb_budget import require_io_budget
 from fishing_game.repository.dynamodb_context import OperationContext, SupplySnapshot
 from fishing_game.repository.dynamodb_errors import map_dynamodb_error
 from fishing_game.repository.dynamodb_keys import (
@@ -75,7 +77,8 @@ class DynamoDBReader:
         self._settings = require_type(settings, DynamoDBSettings)
         self._client = client
 
-    def _get(self, key: Key, *, consistent: bool = True) -> dict | None:
+    def _get_attributes(self, key: Key, *, consistent: bool = True) -> dict | None:
+        require_io_budget()
         try:
             response = self._client.get_item(
                 TableName=self._settings.table_name,
@@ -86,11 +89,14 @@ class DynamoDBReader:
             raise map_dynamodb_error(error) from None
         if "Item" not in response:
             return None
-        with _stored_data():
-            item = decode_item(response["Item"])
-            if _read_key(item) != key:
-                raise InputValidationError("Unexpected DynamoDB item key")
-            return item
+        item = response["Item"]
+        if any(item.get(name) != value for name, value in encode_item(key).items()):
+            raise InternalProcessingError("Invalid stored DynamoDB item key")
+        return item
+
+    def _get(self, key: Key, *, consistent: bool = True) -> dict | None:
+        item = self._get_attributes(key, consistent=consistent)
+        return None if item is None else decode_item(item)
 
     def user_exists(self, user_id: UserId) -> bool:
         return self.get_balance(user_id) is not None
@@ -122,6 +128,7 @@ class DynamoDBReader:
         }
         seen_cursors: set[str] = set()
         while True:
+            require_io_budget()
             try:
                 page = self._client.query(**request)
             except (BotoCoreError, ClientError) as error:
@@ -207,13 +214,15 @@ class DynamoDBReader:
         fields = _RESULT_FIELDS.get(context.operation)
         if fields is None:
             raise InputValidationError("Unsupported idempotent operation")
-        item = self._get(
+        item = self._get_attributes(
             idempotency_key(context.user_id, context.operation, context.key)
         )
         if item is None:
             return None
         with _stored_data():
-            fingerprint = read_string(item, "request_hash")
+            fingerprint = read_string(
+                decode_item({"request_hash": item["request_hash"]}), "request_hash"
+            )
             # Validate the stored digest before distinguishing a conflicting request.
             OperationContext(
                 context.user_id,
@@ -222,25 +231,46 @@ class DynamoDBReader:
                 fingerprint,
                 context.request_id,
             )
-            result = read_result(item, fields)
         if fingerprint != context.request_hash:
             raise DataConflictError("Idempotency key belongs to a different request")
-        return result
+        try:
+            return read_result(decode_item({"result": item["result"]}), fields)
+        except (InternalProcessingError, InputValidationError, KeyError, TypeError):
+            raise CommittedResponseUnavailableError(
+                "Stored operation result is invalid"
+            ) from None
 
     def get_market_result(self, fish_id: str, cycle_id: int) -> MarketQuote | None:
         """Read the immutable result saved when this specific bucket closed."""
-        item = self._get(supply_key(fish_id, cycle_id))
+        result = self.get_market_cycle(fish_id, cycle_id)
+        return result if isinstance(result, MarketQuote) else None
+
+    def get_market_cycle(
+        self, fish_id: str, cycle_id: int
+    ) -> MarketQuote | SupplySnapshot:
+        item = self._get_attributes(supply_key(fish_id, cycle_id))
         if item is None:
-            return None
+            return SupplySnapshot(fish_id, cycle_id, None)
         with _stored_data():
-            status = read_string(item, "status")
+            status = read_string(decode_item({"status": item["status"]}), "status")
             if status == "open":
-                return None
+                quantity = read_integer(
+                    decode_item({"quantity": item["quantity"]}), "quantity"
+                )
+                return SupplySnapshot(fish_id, cycle_id, quantity)
             if status != "closed":
                 raise InputValidationError("Invalid stored supply status")
+        try:
+            receipt = decode_item(
+                {name: item[name] for name in ("applied_price", "applied_version")}
+            )
             return MarketQuote(
                 fish_id,
-                read_integer(item, "applied_price"),
-                read_integer(item, "applied_version"),
+                read_integer(receipt, "applied_price"),
+                read_integer(receipt, "applied_version"),
                 cycle_id,
             )
+        except (InternalProcessingError, InputValidationError, KeyError, TypeError):
+            raise CommittedResponseUnavailableError(
+                "Stored market result is invalid"
+            ) from None

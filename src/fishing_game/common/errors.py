@@ -7,6 +7,7 @@ class ErrorCode(StrEnum):
     AUTHENTICATION_REQUIRED = "authentication_required"
     TEMPORARILY_UNAVAILABLE = "temporarily_unavailable"
     COMMIT_OUTCOME_UNKNOWN = "commit_outcome_unknown"
+    COMMITTED_RESPONSE_UNAVAILABLE = "committed_response_unavailable"
     INVALID_INPUT = "invalid_input"
     RESOURCE_NOT_FOUND = "resource_not_found"
     INSUFFICIENT_BALANCE = "insufficient_balance"
@@ -45,3 +46,7 @@ class DataConflictError(DomainError):
 
 class InternalProcessingError(DomainError):
     code = ErrorCode.INTERNAL_ERROR
+
+
+class CommittedResponseUnavailableError(InternalProcessingError):
+    code = ErrorCode.COMMITTED_RESPONSE_UNAVAILABLE

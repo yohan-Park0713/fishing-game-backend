@@ -10,6 +10,7 @@ import boto3
 
 from fishing_game.common.errors import (
     AuthenticationError,
+    CommittedResponseUnavailableError,
     ErrorCode,
     InputValidationError,
     InternalProcessingError,
@@ -30,6 +31,7 @@ from fishing_game.handler.request import UserRequest
 from fishing_game.model.fishing import FishingResult
 from fishing_game.model.identifiers import RequestId
 from fishing_game.model.market_price import MarketPolicy
+from fishing_game.repository.dynamodb_budget import invocation_budget, require_io_budget
 from fishing_game.repository.dynamodb_executor import (
     DynamoDBExecutor,
     transaction_client_config,
@@ -44,6 +46,7 @@ from fishing_game.service.fishing import FishingEngine
 @cache
 def game_service() -> DynamoDBGameService:
     """Build once on the first eligible request in a warm execution environment."""
+    require_io_budget()
     try:
         settings = DynamoDBSettings.from_env()
     except InputValidationError:
@@ -112,10 +115,21 @@ def render_integer(value: object) -> str:
         raise InternalProcessingError("Invalid integer result") from None
 
 
-def _validated_json(data: dict) -> dict:
-    # Keep result validation inside the common failure and logging boundary.
-    json.dumps(data, allow_nan=False)
+def committed_data(project: Callable[[], dict]) -> dict:
+    """Render a result only after the service has confirmed the commit."""
+    try:
+        data = project()
+        json.dumps(data, allow_nan=False)
+    except Exception:
+        raise CommittedResponseUnavailableError(
+            "Committed result could not be rendered"
+        ) from None
     return data
+
+
+def _remaining_time(context: object) -> Callable[[], int] | None:
+    remaining = getattr(context, "get_remaining_time_in_millis", None)
+    return remaining if callable(remaining) else None
 
 
 def _response(response: Response[dict], *, retry_scope: str) -> dict:
@@ -127,7 +141,10 @@ def _response(response: Response[dict], *, retry_scope: str) -> dict:
         if response.error_code is not None
         else None,
     }
-    if response.error_code is ErrorCode.COMMIT_OUTCOME_UNKNOWN:
+    if response.error_code in {
+        ErrorCode.COMMIT_OUTCOME_UNKNOWN,
+        ErrorCode.COMMITTED_RESPONSE_UNAVAILABLE,
+    }:
         envelope["retry"] = retry_scope
     return envelope
 
@@ -150,7 +167,9 @@ def dispatch_user[R: UserRuntime](
     def run(request: UserRequest, trace: RequestId) -> dict:
         if runtime is None:
             raise AuthenticationError("Authentication adapter is required")
-        return _validated_json(execute(runtime, request, trace))
+        with invocation_budget(_remaining_time(context)):
+            require_io_budget()
+            return execute(runtime, request, trace)
 
     outcome = process_user_request(
         operation=operation,
@@ -174,7 +193,9 @@ def dispatch_market(
     def run(job: AuthorizedMarketJob, trace: RequestId) -> dict:
         if runtime is None:
             raise AuthenticationError("Internal authorization adapter is required")
-        return _validated_json(execute(runtime, job, trace))
+        with invocation_budget(_remaining_time(context)):
+            require_io_budget()
+            return execute(runtime, job, trace)
 
     outcome = process_market_request(
         invocation_context=InvocationEvidence(event, context),

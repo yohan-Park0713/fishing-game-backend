@@ -3,8 +3,10 @@
 from collections.abc import Callable
 
 from fishing_game.common.errors import (
+    CommittedResponseUnavailableError,
     DataConflictError,
     DomainError,
+    InputValidationError,
     InternalProcessingError,
     ResourceNotFoundError,
 )
@@ -27,6 +29,13 @@ from fishing_game.service.fishing import FishingEngine
 from fishing_game.service.market_price import calculate_price
 from fishing_game.service.sale import prepare_sale
 from fishing_game.service.upgrade import prepare_upgrade
+
+
+def _resolve_policy[T](value: T | Callable[[], T]) -> T:
+    try:
+        return value() if callable(value) else value
+    except Exception:
+        raise InternalProcessingError("Server policy could not be resolved") from None
 
 
 class DynamoDBGameService:
@@ -83,9 +92,14 @@ class DynamoDBGameService:
             )
 
         saved = self._user_operation(context, prepare)
-        if saved["quantity"] == 0:
-            raise InternalProcessingError("Stored fishing reward must be positive")
-        return FishingResult(saved["fish_id"]), saved["quantity"]
+        try:
+            if saved["quantity"] == 0:
+                raise InputValidationError("Stored fishing reward must be positive")
+            return FishingResult(saved["fish_id"]), saved["quantity"]
+        except InputValidationError:
+            raise CommittedResponseUnavailableError(
+                "Stored fishing result is invalid"
+            ) from None
 
     def sell(
         self,
@@ -93,7 +107,7 @@ class DynamoDBGameService:
         *,
         key: str,
         request_id: RequestId,
-        cycle_id: int,
+        cycle_id: int | Callable[[], int],
     ) -> SaleResult:
         request = require_type(request, SaleRequest)
         context = OperationContext.for_request(
@@ -107,7 +121,8 @@ class DynamoDBGameService:
 
         def prepare() -> tuple[dict, dict]:
             sale = prepare_sale(request, self._reader.get_unit_price)
-            return self._transactions.build_sale(context, sale, cycle_id=cycle_id), {
+            cycle = _resolve_policy(cycle_id)
+            return self._transactions.build_sale(context, sale, cycle_id=cycle), {
                 "fish_id": request.fish_id,
                 "quantity": request.quantity,
                 "unit_price": sale.unit_price,
@@ -115,13 +130,18 @@ class DynamoDBGameService:
             }
 
         saved = self._user_operation(context, prepare)
-        sale = SaleResult(request, saved["unit_price"])
+        try:
+            sale = SaleResult(request, saved["unit_price"])
+        except (InputValidationError, InternalProcessingError):
+            raise CommittedResponseUnavailableError(
+                "Stored sale result is invalid"
+            ) from None
         if (saved["fish_id"], saved["quantity"], saved["total_amount"]) != (
             request.fish_id,
             request.quantity,
             sale.total_amount,
         ):
-            raise InternalProcessingError(
+            raise CommittedResponseUnavailableError(
                 "Stored sale result does not match the request"
             )
         return sale
@@ -160,28 +180,33 @@ class DynamoDBGameService:
             saved["target_id"] != request.target_id
             or saved["previous_state"] == saved["next_state"]
         ):
-            raise InternalProcessingError(
+            raise CommittedResponseUnavailableError(
                 "Stored upgrade result does not match the request"
             )
-        return UpgradeResult(
-            request,
-            saved["previous_state"],
-            UpgradeTransition(saved["next_state"], saved["cost"]),
-        )
+        try:
+            transition = UpgradeTransition(saved["next_state"], saved["cost"])
+        except InternalProcessingError:
+            raise CommittedResponseUnavailableError(
+                "Stored upgrade result is invalid"
+            ) from None
+        return UpgradeResult(request, saved["previous_state"], transition)
 
     def refresh_market(
-        self, fish_id: str, *, cycle_id: int, policy: MarketPolicy
+        self,
+        fish_id: str,
+        *,
+        cycle_id: int,
+        policy: MarketPolicy | Callable[[], MarketPolicy],
     ) -> MarketQuote:
         fish_id = require_identifier(fish_id)
         cycle_id = require_storage_int(cycle_id)
-        require_type(policy, MarketPolicy)
 
         def recover() -> MarketQuote | None:
             return self._reader.get_market_result(fish_id, cycle_id)
 
-        previous = recover()
-        if previous is not None:
-            return previous
+        snapshot = self._reader.get_market_cycle(fish_id, cycle_id)
+        if isinstance(snapshot, MarketQuote):
+            return snapshot
         current = self._reader.get_market_quote(fish_id)
         if current is None:
             raise ResourceNotFoundError("Market quote not found")
@@ -196,18 +221,16 @@ class DynamoDBGameService:
         if cycle_id != current.cycle_id + 1:
             raise DataConflictError("Earlier market cycles must be processed first")
 
-        snapshot = self._reader.get_supply_snapshot(fish_id, cycle_id)
-        if snapshot.closed:
+        try:
+            resolved_policy = require_type(_resolve_policy(policy), MarketPolicy)
+        except DomainError:
             previous = recover()
             if previous is not None:
                 return previous
-            raise DataConflictError(
-                "Market supply is closed without a recoverable result"
-            )
-
+            raise
         quote = MarketQuote(
             fish_id,
-            calculate_price(current.price, snapshot.quantity or 0, policy),
+            calculate_price(current.price, snapshot.quantity or 0, resolved_policy),
             current.version + 1,
             cycle_id,
         )

@@ -200,3 +200,9 @@ Step 8에서는 검증한 요청 구성에 커밋 실행을 연결하고, 조건
 - 팀과 낚시 보상 정책·쿨다운·자동화 방지, 가격 적용 시점과 버전, 업그레이드 정책 버전, 집계 스케줄·초기화·보존, 외부 인증과 오류 계약을 합의.
 
 Stubber는 SDK 요청과 오류 응답을 검증하고, 로컬 메모리 테스트는 조건부 결과 저장 경쟁을 모델링합니다. 두 테스트 모두 실제 DynamoDB의 원자성, 동시성, IAM, 처리량을 입증하지 않습니다.
+
+## Step 9.3.1 트랜잭션 실패 근거
+
+판매의 재고 차감과 업그레이드의 잔액 차감에 `ReturnValuesOnConditionCheckFailure=ALL_OLD`를 요청합니다. 단일 조건 실패의 위치가 요청 작업과 일치하고, 해당 키의 실패 당시 항목에서 범위 내 비음수 정수가 필요한 수량·비용보다 적었음을 확인한 경우에만 부족 오류로 변환합니다. 낚시의 독립적인 사용자 존재 조건이 유일하게 실패한 경우에는 미존재를 확정할 수 있습니다.
+
+실패 당시 항목이 없거나 취소 사유가 누락된 경우, 복수 조건 실패, 가격 변경과 범위 위반에는 부족 오류를 추정하지 않습니다. 사후 상태는 다른 쓰기 때문에 달라졌을 수 있습니다. 신규 스키마나 트랜잭션 작업은 추가하지 않았습니다. 실패 항목 반환 권한 및 실제 SDK 응답 형태는 C 담당과 실환경에서 확인할 항목입니다. [DynamoDB 취소 사유](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_CancellationReason.html) · [DynamoDB Update](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Update.html)
