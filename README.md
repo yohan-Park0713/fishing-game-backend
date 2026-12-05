@@ -1,6 +1,8 @@
 # 멀티플레이 낚시 게임 백엔드
 
-Python 3.13, AWS Lambda, DynamoDB 기반 낚시 게임 백엔드입니다.
+낚시·판매·업그레이드와 내부 시세 갱신을 처리하는 Python 3.13 백엔드입니다. 백엔드 담당 범위는 게임 도메인, DynamoDB 저장소와 트랜잭션, Lambda 요청 처리입니다. 전송·인증 인프라 구성과 클라이언트 연결은 팀 연동 범위입니다.
+
+요청은 Lambda Handler의 인증·검증을 거쳐 Service로 전달됩니다. Service는 서버 정책을 적용하고 DynamoDB Repository의 조건부 트랜잭션으로 업무 변경과 멱등 결과를 함께 저장합니다. 저장소를 변경하는 네 작업은 구현되어 있으며, 기본 Lambda 진입점은 신뢰된 인증·인가 어댑터가 주입되기 전까지 요청을 거부합니다.
 
 ## 로컬 개발
 
@@ -122,3 +124,20 @@ Step 7.2는 키·숫자 매핑과 로컬 요청 검증부터 시작합니다. Le
 판매 구간과 시세 정책을 새 실행 계획이 필요할 때만 조회합니다. 저장된 결과가 있으면 정책 제공자 장애 중에도 같은 키 또는 주기의 결과를 복구합니다. DynamoDB 조건 실패는 실패 당시 데이터로 증명된 경우에만 재고·잔액 부족으로 분류합니다.
 
 미분류 쓰기 5xx에도 강한 읽기와 제한된 동일 토큰 재시도를 적용합니다. 커밋 성공을 확인했으나 결과를 변환할 수 없는 경우에는 별도 오류로 같은 요청의 재호출을 안내합니다. Lambda의 남은 시간은 읽기·쓰기·복구 호출 시작을 제한합니다. 로컬 회귀 검증을 수행했으며 새 AWS 검증과 배포 패키징은 별도 작업입니다.
+
+## Step 9.4 Lambda 패키징과 팀 연동
+
+프로젝트 루트에서 Python 3.13으로 빌드하고 검증합니다.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.build_lambda
+.\.venv\Scripts\python.exe -m scripts.build_lambda --verify-only
+```
+
+`dist/fishing-game-lambda.zip`은 네 진입점이 공유하는 배포 후보입니다. `requirements-lambda.txt`의 버전과 해시로 런타임 의존성을 제한하고, 프로젝트 밖의 격리 Python에서 ZIP 자체의 import와 인증 거부 JSON 응답을 검증합니다. `dist/`와 그 안의 임시 빌드 디렉터리는 Git에서 제외됩니다. Windows 로컬 패키지 검증과 실제 Linux Lambda 배포 검증은 별개입니다.
+
+- [A 담당 · 클라이언트 연동](docs/client-integration.md)
+- [C 담당 · Lambda 패키지 및 연동](docs/lambda-integration.md)
+- [팀 연동 체크리스트](docs/team-integration-checklist.md)
+
+직접 DynamoDB 경로의 순차·동시성 검증과 테스트 데이터 정리는 [실제 AWS 검증 기록](docs/aws-validation.md)에 있습니다. 실제 게임 호출을 열려면 인증·인가 어댑터, REST·WebSocket 라우팅, 서버 정책, 실행 권한과 배포 런타임을 합의해야 합니다.
