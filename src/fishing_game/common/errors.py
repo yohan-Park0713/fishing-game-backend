@@ -4,6 +4,9 @@ from enum import StrEnum
 
 
 class ErrorCode(StrEnum):
+    AUTHENTICATION_REQUIRED = "authentication_required"
+    TEMPORARILY_UNAVAILABLE = "temporarily_unavailable"
+    COMMIT_OUTCOME_UNKNOWN = "commit_outcome_unknown"
     INVALID_INPUT = "invalid_input"
     RESOURCE_NOT_FOUND = "resource_not_found"
     INSUFFICIENT_BALANCE = "insufficient_balance"
@@ -14,6 +17,10 @@ class ErrorCode(StrEnum):
 
 class DomainError(Exception):
     code: ErrorCode
+
+
+class AuthenticationError(DomainError):
+    code = ErrorCode.AUTHENTICATION_REQUIRED
 
 
 class InputValidationError(DomainError):
