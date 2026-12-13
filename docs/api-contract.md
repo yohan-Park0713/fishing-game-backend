@@ -174,3 +174,20 @@ Step 9.6에서 잔액과 인벤토리 조회를 낚싯대 상태와 함께 프�
 낚시 요청 본문과 성공 응답은 기존 형식을 사용합니다. 서버가 검증한 이전 성공 시각이 허용 경계보다 뒤에 있으면 `fishing_cooldown`을 반환합니다. HTTP 429 매핑은 C 연동 후보입니다. 남은 시간은 응답에 포함하지 않습니다. 조건 실패만으로 쿨다운을 확정할 수 없는 경합은 `data_conflict`를 유지합니다. 사용자 META 미존재가 읽기에서 확인되면 `resource_not_found`, 손상 시각이나 잘못된 설정은 `internal_error`입니다.
 
 같은 행동 재시도에는 기존 멱등성 키를 유지합니다. 응답 유실이나 커밋 결과 불확실 시에도 같은 키로 결과를 조회합니다. 확정된 쿨다운 거부는 보상과 성공 시각을 남기지 않으므로 이후 같은 행동을 다시 시도할 수 있습니다. 새 게임 행동에는 새 키를 사용합니다.
+
+## Step 12 HTTP 연동 경계
+
+기존 POST /fish, /sell, /upgrade 계약과 내부 시세 스케줄 호출을 유지합니다. 두 GET은 JWT 인증 헤더로 호출하며 본문·쿼리·멱등성 키를 받지 않습니다. GET /me는 잔액·인벤토리·낚싯대 상태, GET /ranking은 전체 기간 누적 판매 수익 상위 10명을 반환합니다. 성공과 실패 모두 기존 응답 봉투를 사용합니다.
+
+| HTTP 후보 | 오류 코드 | 처리 |
+| ---: | --- | --- |
+| 400 | `invalid_input` | 본문이나 지원하지 않는 입력 확인 |
+| 401 | `authentication_required` | 로그인 상태 갱신 |
+| 404 | `resource_not_found` | GET /me에서 META 미존재. 초기화 경로 확인 |
+| 409 | `data_conflict` | GET /me에서 필수 rod 미존재. 기존 쓰기 경로에서는 기존 충돌 의미 유지 |
+| 429 | `fishing_cooldown` | 낚시 알림 표시, 서버 제한 이후 같은 행동 재시도 가능 |
+| 503 | `temporarily_unavailable` | 읽기는 잠시 뒤 재조회 |
+| 503 | `commit_outcome_unknown`, `committed_response_unavailable` | 쓰기만 해당. 기존 키·내용 유지 |
+| 500 | `internal_error` | 공개 추적 ID로 확인. 저장 데이터·내부 오류는 응답에서 제외 |
+
+API Gateway가 먼저 인증을 거부하면 플랫폼 응답이 반환될 수 있으므로 A는 JSON 봉투가 없는 인증 실패도 처리해야 합니다. [C 구성 예시](lambda-integration.md#step-12-c-배포-인계)

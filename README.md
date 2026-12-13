@@ -157,3 +157,7 @@ Python 3.13.2 프로젝트 가상환경의 pip를 24.3.1에서 26.2로 갱신했
 ## Step 9.8 서버 낚시 쿨다운
 
 `FISHING_COOLDOWN_MS`를 양의 밀리초 정수로 설정하면 서버가 사용자별 낚시 간격을 제한합니다. 누락 또는 `0`이면 기존 동작을 유지합니다. 활성화하면 마지막 낚시 시각이 인벤토리 보상과 멱등 결과와 함께 커밋됩니다. 운영 간격은 팀 합의가 필요합니다. [요청 계약](docs/api-contract.md#step-98-낚시-쿨다운) · [DynamoDB 무결성](docs/database-design.md#step-98-낚시-시각-조건)
+
+## Step 12 최종 Lambda 패키징 및 팀 인계
+
+공통 ZIP은 [dist/fishing-game-lambda.zip](dist/fishing-game-lambda.zip)입니다. 낚시·판매·강화·시세·프로필·랭킹 진입점 6개를 포함합니다. C가 기존 인증·실시간·배포 코드와 조립하고, A가 프로필·랭킹과 재시도 처리를 연결합니다. GitHub에는 소스와 문서를 공유하고, Git에서 제외된 ZIP은 해시와 함께 별도로 전달합니다. [산출물 검증](docs/final-validation.md#step-12-패키지-검증) · [C 구성 예시](docs/lambda-integration.md#step-12-c-배포-인계) · [A 연결 순서](docs/client-integration.md#step-12-a-연결-순서) · [공동 검증](docs/team-integration-checklist.md#step-12-배포-후-공동-검증)

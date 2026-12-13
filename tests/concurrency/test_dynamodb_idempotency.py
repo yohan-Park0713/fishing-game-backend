@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Lock
 
+import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
 from fishing_game.common.errors import DataConflictError
@@ -178,10 +179,12 @@ def test_same_plan_fishing_retry_does_not_draw_or_rebuild():
     assert store.inventory == {"fish": 2}
 
 
-def test_concurrent_sales_compare_counter_then_replan_only_the_loser():
+@pytest.mark.parametrize("same_key", [False, True])
+def test_concurrent_sales_compare_counter_then_replan_only_the_loser(same_key):
     """Model the META compare-and-set and receipt publication under one lock."""
     lock = Lock()
     ready = Barrier(2)
+    attempts = []
     rows = {
         ("USER#fisher", "META"): encode_item(
             {"PK": "USER#fisher", "SK": "META", "balance": 100}
@@ -214,16 +217,20 @@ def test_concurrent_sales_compare_counter_then_replan_only_the_loser():
             else:
                 assert "#revenue = :previous" in wallet["ConditionExpression"]
             with lock:
+                attempts.append(params)
                 key = ("USER#fisher", "META")
                 current = decode_item(rows[key])
                 score = current.get("total_sales_revenue")
-                if score != values.get(":previous"):
+                saved = decode_item(receipt)
+                receipt_key = (saved["PK"], saved["SK"])
+                duplicate = receipt_key in rows
+                if duplicate or score != values.get(":previous"):
+                    reasons = [{"Code": "None"} for _ in range(5)]
+                    reasons[4 if duplicate else 2] = {"Code": "ConditionalCheckFailed"}
                     raise ClientError(
                         {
                             "Error": {"Code": "TransactionCanceledException"},
-                            "CancellationReasons": [{"Code": "None"}] * 2
-                            + [{"Code": "ConditionalCheckFailed"}]
-                            + [{"Code": "None"}] * 2,
+                            "CancellationReasons": reasons,
                         },
                         "TransactWriteItems",
                     )
@@ -231,8 +238,7 @@ def test_concurrent_sales_compare_counter_then_replan_only_the_loser():
                 current["total_sales_revenue"] = (score or 0) + values[":credit"]
                 current["ranking_pk"] = values[":ranking"]
                 rows[key] = encode_item(current)
-                saved = decode_item(receipt)
-                rows[saved["PK"], saved["SK"]] = receipt
+                rows[receipt_key] = receipt
                 return {}
 
     game = build_game(SaleStore())
@@ -244,12 +250,17 @@ def test_concurrent_sales_compare_counter_then_replan_only_the_loser():
         except DataConflictError:
             return None
 
-    keys = ("sale-1", "sale-2")
+    keys = ("sale-1", "sale-1" if same_key else "sale-2")
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(sell, keys))
-    assert results.count(None) == 1
+    assert len(attempts) == 2
+    assert results.count(None) == (0 if same_key else 1)
     assert decode_item(rows["USER#fisher", "META"])["total_sales_revenue"] == 26
-    assert sell(keys[results.index(None)]).total_amount == 26
+    if not same_key:
+        assert sell(keys[results.index(None)]).total_amount == 26
     assert all(sell(key).total_amount == 26 for key in keys)
     meta = decode_item(rows["USER#fisher", "META"])
-    assert (meta["balance"], meta["total_sales_revenue"]) == (152, 52)
+    assert (meta["balance"], meta["total_sales_revenue"]) == (
+        (126, 26) if same_key else (152, 52)
+    )
+    assert len(attempts) == (2 if same_key else 3)

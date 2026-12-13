@@ -6,6 +6,17 @@ import pytest
 from scripts import build_lambda as build
 
 
+def test_deployment_probe_covers_all_supported_entrypoints():
+    assert set(build.HANDLERS) == {
+        "fishing",
+        "sell",
+        "upgrade",
+        "market_price",
+        "profile",
+        "ranking",
+    }
+
+
 def test_source_allowlist_and_zip_are_reproducible(tmp_path):
     src = tmp_path / "src"
     package = src / "fishing_game"

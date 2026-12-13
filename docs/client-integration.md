@@ -62,3 +62,43 @@
 | 누적 판매 수익 | 집계된 사용자는 1~10³⁸−1 | 잔액과 별도로 계속 증가하며 강화 지출로 줄지 않음 |
 
 Godot signed 64-bit 상한은 9,223,372,036,854,775,807입니다. 10진 문자열은 JSON 전송 중 정밀도를 보존하지만 Godot 정수의 범위를 넓히지 않습니다. A는 변환 전에 범위를 확인하고 큰 수는 문자열로 표시하거나 별도 정밀 계산 계약을 사용해야 합니다. 범위 밖 숫자를 float나 0으로 바꾸면 잔액·재고·순위 표시가 어긋날 수 있습니다. 현재 임시 수치는 기술적 상한보다 작지만 실제 장기 최대치는 미검증입니다. 경제 시뮬레이션에서 플레이 시간과 최대 거래량, 극단 가격·수량 곱, 쿨다운 적용 후 보상 유입, 판매 수익과 재화 소각 속도, 누적 한도에 이르는 시간을 확인합니다. [Godot int 문서](https://docs.godotengine.org/en/stable/classes/class_int.html)
+
+## Step 12 A 연결 순서
+
+검토 기준은 A **5cdd87f189212abd2a22a54a32e0f96c3dd94942**입니다. 기존 POST 요청·응답 구조, 오프라인 목업, 캐스팅·입질·미니게임을 유지합니다. 온라인 `Backend.fetch_profile()`에 GET 호출을 붙이고 로그인 시 JWT 헤더가 준비된 뒤, 재접속·계정 전환 후에 `GameState.sync_from_backend()`를 실행합니다. 랭킹 화면은 열린 시점과 사용자가 새로고침을 요청한 시점에 GET을 호출합니다. [A Backend](https://github.com/onestarluv/fishing-game-client/blob/5cdd87f/scripts/autoload/backend.gd#L96) · [A GameState](https://github.com/onestarluv/fishing-game-client/blob/5cdd87f/scripts/autoload/game_state.gd#L27)
+
+```gdscript
+# Backend autoload에 추가. auth_token의 형식은 기존 POST에서 사용하는 값과 동일.
+func _get_state(path: String, operation: String) -> BackendResult:
+    if auth_token.is_empty():
+        return BackendResult.failure("authentication_required", operation)
+    var http := HTTPRequest.new()
+    http.timeout = timeout_sec
+    add_child(http)
+    var headers := PackedStringArray(["%s: %s" % [auth_header, auth_token]])
+    var start := http.request(base_url.trim_suffix("/") + path, headers, HTTPClient.METHOD_GET)
+    if start != OK:
+        http.queue_free()
+        return BackendResult.failure("network_error", operation)
+    var result: Array = await http.request_completed
+    http.queue_free()
+    if result[0] != HTTPRequest.RESULT_SUCCESS:
+        return BackendResult.failure("network_error", operation)
+    var response := BackendResult.from_envelope(
+        JSON.parse_string(result[3].get_string_from_utf8()), operation
+    )
+    response.http_status = result[1]
+    return response
+
+func fetch_ranking() -> BackendResult:
+    return await _get_state("/ranking", "ranking")
+```
+
+`fetch_profile()`의 오프라인 분기는 그대로 두고 온라인 `not_implemented` 반환만 `return await _get_state("/me", "profile")`로 교체할 수 있습니다. GET에는 멱등성 키와 본문을 넣지 않습니다.
+
+- **프로필 응답 순서** — 계정 전환 또는 로그아웃과 쓰기 시작·완료 시 상태 세대를 증가시키고, 프로필 요청마다 별도의 증가하는 조회 번호를 발급합니다. 요청 직전 세대·계정·조회 번호를 캡처하고 응답 시 셋 모두 일치할 때만 `apply_profile()`을 호출합니다. 작성 중인 쓰기가 없을 때 최신 상태를 다시 요청합니다. 불완전 초기화 응답으로 기존 UI 수치를 0으로 덮지 않습니다.
+- **멱등성 및 쿨다운** — `_send()`에 기존 키를 전달받는 경로를 두고 계정·작업·원래 본문·키를 함께 보존합니다. `commit_outcome_unknown`, `committed_response_unavailable`, 응답 유실은 같은 입력과 키로 복구합니다. 자동 재시도를 다 써도 같은 행동에 새 키를 만들지 않습니다. `fishing_cooldown`이 확정되면 서버 간격 안내를 표시하고 같은 행동을 다시 시도할 수 있게 합니다. 성공 처리의 로컬 델타도 업무 키당 한 번만 적용하거나 프로필 재조회로 동기화합니다.
+- **랭킹 표시** — 서버의 행 순서와 `rank`를 그대로 사용합니다. `1, 2, 2, 4`처럼 공동 순위를 표시하고, `[]`는 빈 화면 상태로 표현하며, 일시 오류와 구분합니다. 동점 그룹이 10명 경계에서 잘릴 수 있고 GSI에는 갱신 지연이 있습니다.
+- **숫자 범위** — 랭킹 수익은 문자열로 표시할 수 있습니다. 잔액·수량·단계 계산에 정수가 필요한 경우 `BackendResult.parse_decimal_int()`로 signed 64-bit 범위를 확인합니다. 특히 인벤토리 교체 전에 전체 응답을 검증해 범위 초과 값이 있는 경우 현재 정상 상태를 보호합니다.
+
+A에 있는 로컬 닉네임과 랭킹의 서버 공개 닉네임은 저장 위치가 다릅니다. 공개 닉네임 동기화, 자동 새로고침 주기, 알림 중복 제거는 선택적 개선입니다.

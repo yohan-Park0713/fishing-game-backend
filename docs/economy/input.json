@@ -1,0 +1,106 @@
+{
+  "source_commits": {
+    "A": "d44d3360fb6dfd175564e26b1a8ff30d428bd2a4",
+    "B": "d1d36fd",
+    "C": "59112c36bc4ff8c7cd207f0fd1190f4380175624"
+  },
+  "fish": {
+    "branch": {
+      "weight": 10,
+      "base_price": 1,
+      "rare": false,
+      "grade": "junk"
+    },
+    "old_boot": {
+      "weight": 8,
+      "base_price": 2,
+      "rare": false,
+      "grade": "junk"
+    },
+    "pale_chub": {
+      "weight": 25,
+      "base_price": 8,
+      "rare": false,
+      "grade": "common"
+    },
+    "crucian_carp": {
+      "weight": 30,
+      "base_price": 10,
+      "rare": false,
+      "grade": "common"
+    },
+    "mandarin_fish": {
+      "weight": 12,
+      "base_price": 35,
+      "rare": false,
+      "grade": "uncommon"
+    },
+    "catfish": {
+      "weight": 10,
+      "base_price": 30,
+      "rare": false,
+      "grade": "uncommon"
+    },
+    "rainbow_trout": {
+      "weight": 5,
+      "base_price": 80,
+      "rare": false,
+      "grade": "rare"
+    },
+    "red_snapper": {
+      "weight": 4,
+      "base_price": 100,
+      "rare": false,
+      "grade": "rare"
+    },
+    "starlight_koi": {
+      "weight": 1.5,
+      "base_price": 300,
+      "rare": true,
+      "grade": "epic"
+    },
+    "golden_carp": {
+      "weight": 0.5,
+      "base_price": 1000,
+      "rare": true,
+      "grade": "legendary"
+    }
+  },
+  "initial_balance": 50,
+  "initial_rod_state": 0,
+  "reward_quantity": 1,
+  "rod_transitions": [
+    {
+      "state": 0,
+      "next_state": 1,
+      "cost": 50
+    },
+    {
+      "state": 1,
+      "next_state": 2,
+      "cost": 150
+    },
+    {
+      "state": 2,
+      "next_state": 3,
+      "cost": 400
+    },
+    {
+      "state": 3,
+      "next_state": 4,
+      "cost": 1000
+    },
+    {
+      "state": 4,
+      "next_state": 5,
+      "cost": 2500
+    }
+  ],
+  "market": {
+    "min_price_ratio": 0.5,
+    "max_price_ratio": 2.0,
+    "sensitivity_ratio": 0.02,
+    "recovery_rate": 0.1
+  },
+  "market_cycle_seconds": 60
+}
