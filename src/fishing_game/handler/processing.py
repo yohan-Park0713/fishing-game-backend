@@ -10,6 +10,7 @@ from fishing_game.common.errors import (
     CommittedResponseUnavailableError,
     DataConflictError,
     ErrorCode,
+    FishingCooldownError,
     InputValidationError,
     InsufficientBalanceError,
     InsufficientInventoryError,
@@ -42,6 +43,7 @@ _ERRORS = {
     InputValidationError: ErrorCode.INVALID_INPUT,
     ResourceNotFoundError: ErrorCode.RESOURCE_NOT_FOUND,
     DataConflictError: ErrorCode.DATA_CONFLICT,
+    FishingCooldownError: ErrorCode.FISHING_COOLDOWN,
     InsufficientBalanceError: ErrorCode.INSUFFICIENT_BALANCE,
     InsufficientInventoryError: ErrorCode.INSUFFICIENT_INVENTORY,
     DynamoDBTransientError: ErrorCode.TEMPORARILY_UNAVAILABLE,
@@ -119,8 +121,9 @@ def process_market_request[T](
     return _process(Operation.MARKET_PRICE, logger, dispatch)
 
 
-def process_profile_request[T](
+def process_read_request[T](
     *,
+    operation: Operation,
     auth_context: object,
     authenticate: UserAuthenticator,
     execute: Callable[[AuthenticatedUser], T],
@@ -129,4 +132,4 @@ def process_profile_request[T](
     def dispatch(_: RequestId) -> T:
         return execute(_authorize(authenticate, auth_context, AuthenticatedUser))
 
-    return _process(Operation.PROFILE, logger, dispatch)
+    return _process(operation, logger, dispatch)

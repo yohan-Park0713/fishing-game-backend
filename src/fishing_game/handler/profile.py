@@ -1,9 +1,10 @@
 """Read-only profile entry point for the trusted GET /me HTTP adapter."""
 
+from fishing_game.common.structured_logging import Operation
 from fishing_game.handler.authentication import AuthenticatedUser
 from fishing_game.handler.runtime import (
     ProfileRuntime,
-    dispatch_profile,
+    dispatch_read,
     render_integer,
 )
 from fishing_game.service.profile import ROD_TARGET
@@ -23,4 +24,6 @@ def lambda_handler(
             "upgrades": {ROD_TARGET: render_integer(profile.rod_state)},
         }
 
-    return dispatch_profile(event, context, runtime=runtime, execute=execute)
+    return dispatch_read(
+        event, context, operation=Operation.PROFILE, runtime=runtime, execute=execute
+    )

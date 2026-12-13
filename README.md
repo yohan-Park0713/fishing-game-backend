@@ -149,3 +149,11 @@ Python 3.13.2 프로젝트 가상환경의 pip를 24.3.1에서 26.2로 갱신했
 ## Step 9.6 사용자 프로필 조회
 
 `fishing_game.handler.profile.lambda_handler`는 인증된 사용자의 잔액, 인벤토리, 낚싯대 강화 상태를 읽기 전용으로 반환합니다. 기존 키와 강한 일관성 조회를 사용하며 인벤토리의 모든 페이지를 읽습니다. 라우팅과 운영 인증 조립은 C 연동 단계에 남아 있습니다. [API 계약 후보](docs/api-contract.md#step-96-get-me-연동-후보) · [Lambda 연동](docs/lambda-integration.md#step-96-프로필-함수)
+
+## Step 9.7 누적 판매 수익 랭킹
+
+`GET /ranking` 후보 진입점은 `fishing_game.handler.ranking.lambda_handler`입니다. 인증된 사용자에게 도입 이후 누적 판매 수익 상위 10명을 반환합니다. 기존 판매 트랜잭션에서 점수를 함께 증가시키며 AWS 인덱스와 HTTP 연결은 C 담당입니다. [Step 9.7 랭킹 설계](docs/ranking-design.md)
+
+## Step 9.8 서버 낚시 쿨다운
+
+`FISHING_COOLDOWN_MS`를 양의 밀리초 정수로 설정하면 서버가 사용자별 낚시 간격을 제한합니다. 누락 또는 `0`이면 기존 동작을 유지합니다. 활성화하면 마지막 낚시 시각이 인벤토리 보상과 멱등 결과와 함께 커밋됩니다. 운영 간격은 팀 합의가 필요합니다. [요청 계약](docs/api-contract.md#step-98-낚시-쿨다운) · [DynamoDB 무결성](docs/database-design.md#step-98-낚시-시각-조건)

@@ -14,6 +14,7 @@ class Operation(StrEnum):
     SELL = "sell"
     UPGRADE = "upgrade"
     PROFILE = "profile"
+    RANKING = "ranking"
     MARKET_PRICE = "market_price"
 
 

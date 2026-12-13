@@ -13,6 +13,7 @@ from fishing_game.model.identifiers import UserId
 type Key = dict[str, str]
 
 FISH_PREFIX = "FISH#"
+SALES_RANKING_PK = "SALES#ALL_TIME"
 
 
 def _component(value: str) -> str:

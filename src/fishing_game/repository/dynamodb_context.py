@@ -5,7 +5,7 @@ import json
 import re
 from dataclasses import dataclass
 
-from fishing_game.common.errors import InputValidationError
+from fishing_game.common.errors import FishingCooldownError, InputValidationError
 from fishing_game.common.structured_logging import Operation
 from fishing_game.common.validation import (
     require_identifier,
@@ -84,3 +84,22 @@ class SupplySnapshot:
             require_market_integer(self.quantity)
         elif self.closed:
             raise InputValidationError("Absent supply bucket cannot be closed")
+
+
+@dataclass(frozen=True, slots=True)
+class FishingCooldown:
+    now_ms: int
+    duration_ms: int
+    previous_ms: int | None
+
+    def __post_init__(self) -> None:
+        require_storage_int(self.now_ms)
+        if require_storage_int(self.duration_ms) == 0:
+            raise InputValidationError("Fishing cooldown must be positive")
+        if self.previous_ms is not None:
+            if require_storage_int(self.previous_ms) > self.cutoff_ms:
+                raise FishingCooldownError("Fishing cooldown is active")
+
+    @property
+    def cutoff_ms(self) -> int:
+        return self.now_ms - self.duration_ms

@@ -87,7 +87,9 @@ def test_fishing_reward_verifies_user_and_updates_inventory_once(builder):
 def test_sale_conditions_keep_existing_quote_and_tally_supply_atomically(builder):
     work = context(Operation.SELL, fish_id="f", quantity=3)
     sale = SaleResult(SaleRequest(work.user_id, "f", 3), 11)
-    items, keys = unpack(builder.build_sale(work, sale, cycle_id=7))
+    items, keys = unpack(
+        builder.build_sale(work, sale, cycle_id=7, previous_revenue=None)
+    )
     assert keys == [
         ("MARKET#f", "QUOTE"),
         ("USER#fisher", "FISH#f"),
@@ -102,7 +104,13 @@ def test_sale_conditions_keep_existing_quote_and_tally_supply_atomically(builder
     assert "#qty >= :qty" in items[1][1]["ConditionExpression"]
     assert items[1][1]["UpdateExpression"] == "SET #qty = #qty - :qty"
     wallet = items[2][1]
-    assert wallet["UpdateExpression"] == "SET #balance = #balance + :credit"
+    assert wallet["UpdateExpression"] == (
+        "SET #balance = #balance + :credit, "
+        "#revenue = if_not_exists(#revenue, :zero) + :credit, #ranking = :ranking"
+    )
+    assert "attribute_not_exists(#revenue)" in wallet["ConditionExpression"]
+    assert "#revenue <= :limit" in wallet["ConditionExpression"]
+    assert decode_item(wallet["ExpressionAttributeValues"])[":credit"] == 33
     assert (
         decode_item(wallet["ExpressionAttributeValues"])[":limit"]
         == MAX_STORAGE_INTEGER - 33
@@ -120,13 +128,19 @@ def test_sale_rejects_wrong_work_context_and_oversize_bucket(builder):
     work = context(Operation.SELL, fish_id="f", quantity=2)
     with pytest.raises(InputValidationError, match="context"):
         builder.build_sale(
-            work, SaleResult(SaleRequest(work.user_id, "f", 1), 1), cycle_id=1
+            work,
+            SaleResult(SaleRequest(work.user_id, "f", 1), 1),
+            cycle_id=1,
+            previous_revenue=None,
         )
     quantity = MAX_MARKET_INPUT + 1
     work = context(Operation.SELL, fish_id="f", quantity=quantity)
     with pytest.raises(InputValidationError, match="calculation limit"):
         builder.build_sale(
-            work, SaleResult(SaleRequest(work.user_id, "f", quantity), 1), cycle_id=1
+            work,
+            SaleResult(SaleRequest(work.user_id, "f", quantity), 1),
+            cycle_id=1,
+            previous_revenue=None,
         )
 
 

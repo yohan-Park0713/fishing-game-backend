@@ -18,8 +18,13 @@ from fishing_game.model.market_price import (
 )
 from fishing_game.model.sale import SaleResult
 from fishing_game.model.upgrade import UpgradeRequest, UpgradeResult, UpgradeTransition
-from fishing_game.repository.dynamodb_context import OperationContext, SupplySnapshot
+from fishing_game.repository.dynamodb_context import (
+    FishingCooldown,
+    OperationContext,
+    SupplySnapshot,
+)
 from fishing_game.repository.dynamodb_keys import (
+    SALES_RANKING_PK,
     Key,
     idempotency_key,
     inventory_key,
@@ -93,6 +98,7 @@ class DynamoDBTransactions:
         result: FishingResult,
         *,
         quantity: int,
+        cooldown: FishingCooldown | None = None,
     ) -> dict:
         context = require_type(context, OperationContext)
         result = require_type(result, FishingResult)
@@ -101,7 +107,7 @@ class DynamoDBTransactions:
         if quantity == 0:
             raise InputValidationError("Fishing reward quantity must be positive")
         return self._request(
-            self._condition(user_key(context.user_id), _EXISTS),
+            self._fishing_user_action(context, cooldown),
             self._condition(
                 inventory_key(context.user_id, result.fish_id),
                 f"{_ABSENT} OR (#qty >= :zero AND #qty <= :limit)",
@@ -118,8 +124,35 @@ class DynamoDBTransactions:
             ),
         )
 
+    def _fishing_user_action(
+        self, context: OperationContext, cooldown: FishingCooldown | None
+    ) -> tuple[Key, dict]:
+        key = user_key(context.user_id)
+        if cooldown is None:
+            return self._condition(key, _EXISTS)
+        cooldown = require_type(cooldown, FishingCooldown)
+        condition = "attribute_not_exists(#last)"
+        values = {":now": cooldown.now_ms}
+        if cooldown.previous_ms is not None:
+            condition = "#last = :previous AND #last <= :cutoff"
+            values.update(
+                {":previous": cooldown.previous_ms, ":cutoff": cooldown.cutoff_ms}
+            )
+        return self._condition(
+            key,
+            f"{_EXISTS} AND {condition}",
+            names={"#last": "last_fishing_at_ms"},
+            values=values,
+            update="SET #last = :now",
+        )
+
     def build_sale(
-        self, context: OperationContext, sale: SaleResult, *, cycle_id: int
+        self,
+        context: OperationContext,
+        sale: SaleResult,
+        *,
+        cycle_id: int,
+        previous_revenue: int | None,
     ) -> dict:
         context = require_type(context, OperationContext)
         sale = require_type(sale, SaleResult)
@@ -133,6 +166,14 @@ class DynamoDBTransactions:
         quantity = require_market_integer(request.quantity)
         require_market_price(sale.unit_price)
         bucket = supply_key(request.fish_id, cycle_id)
+        revenue_condition = (
+            "attribute_not_exists(#revenue) AND attribute_not_exists(#ranking)"
+        )
+        revenue_values = {}
+        if previous_revenue is not None:
+            require_storage_int(previous_revenue)
+            revenue_condition = "#revenue = :previous AND #ranking = :ranking"
+            revenue_values[":previous"] = previous_revenue
         return self._request(
             self._condition(
                 quote_key(request.fish_id),
@@ -150,14 +191,26 @@ class DynamoDBTransactions:
             ),
             self._condition(
                 user_key(request.user_id),
-                f"{_EXISTS} AND #balance >= :zero AND #balance <= :limit",
-                names={"#balance": "balance"},
+                f"{_EXISTS} AND #balance >= :zero AND #balance <= :limit "
+                f"AND ({revenue_condition}) "
+                "AND (attribute_not_exists(#revenue) OR #revenue <= :limit)",
+                names={
+                    "#balance": "balance",
+                    "#revenue": "total_sales_revenue",
+                    "#ranking": "ranking_pk",
+                },
                 values={
                     ":zero": 0,
                     ":limit": MAX_STORAGE_INTEGER - sale.total_amount,
                     ":credit": sale.total_amount,
+                    ":ranking": SALES_RANKING_PK,
+                    **revenue_values,
                 },
-                update="SET #balance = #balance + :credit",
+                update=(
+                    "SET #balance = #balance + :credit, "
+                    "#revenue = if_not_exists(#revenue, :zero) + :credit, "
+                    "#ranking = :ranking"
+                ),
             ),
             self._condition(
                 bucket,

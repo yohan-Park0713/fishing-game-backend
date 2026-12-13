@@ -13,6 +13,7 @@ class ErrorCode(StrEnum):
     INSUFFICIENT_BALANCE = "insufficient_balance"
     INSUFFICIENT_INVENTORY = "insufficient_inventory"
     DATA_CONFLICT = "data_conflict"
+    FISHING_COOLDOWN = "fishing_cooldown"
     INTERNAL_ERROR = "internal_error"
 
 
@@ -42,6 +43,10 @@ class InsufficientInventoryError(DomainError):
 
 class DataConflictError(DomainError):
     code = ErrorCode.DATA_CONFLICT
+
+
+class FishingCooldownError(DomainError):
+    code = ErrorCode.FISHING_COOLDOWN
 
 
 class InternalProcessingError(DomainError):

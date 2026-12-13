@@ -63,3 +63,15 @@ SDK 연결 0.5초, 읽기 0.8초, SDK 총 시도 1회를 기준으로 애플리�
 진입점은 `fishing_game.handler.profile.lambda_handler`입니다. C의 인증된 HTTP `GET /me` 래퍼에서 `lambda_handler(normalized_event, context, runtime=ProfileRuntime(authenticate=authenticate))`로 연결합니다. C의 기존 JWT 인증 어댑터를 재사용하며, `normalized_event`에는 API Gateway가 만든 `requestContext`와 선택적으로 `None` 또는 빈 문자열인 `body`만 전달합니다. 클라이언트가 보낸 본문·쿼리·사용자 ID를 인증 문맥에 합치지 않습니다. 지원하지 않는 HTTP 입력은 HTTP 래퍼에서 거부합니다.
 
 기본 런타임은 기존 리전·테이블 설정을 사용하고 인증과 요청 검증 후 Reader를 지연 생성합니다. 테이블에 `dynamodb:GetItem`(META, UPG#rod)과 `dynamodb:Query`(FISH# 접두사) 권한만 필요합니다. 인덱스·쓰기는 사용하지 않습니다. 기존 1,450ms I/O 시작 제한이 각 읽기에 적용됩니다. META 누락과 필수 rod 누락의 응답은 [프로필 계약](api-contract.md#step-96-get-me-연동-후보)에 정리했습니다. API Gateway 라우팅, 운영 인증 설정, ZIP 재생성 및 AWS 검증은 후속 단계입니다.
+
+## Step 9.7 랭킹 함수
+
+진입점은 `fishing_game.handler.ranking.lambda_handler`입니다. C의 인증된 `GET /ranking` 래퍼에서 프로필과 같은 정규화 이벤트와 `RankingRuntime(authenticate=authenticate)`를 전달합니다. 지원하지 않는 HTTP 입력은 래퍼에서 거부합니다. 인증 어댑터가 없는 기본 진입점은 닫혀 있습니다.
+
+기존 리전·테이블 환경과 `FISHING_RANKING_INDEX`를 설정합니다. 조회 함수에는 해당 인덱스의 `dynamodb:Query`가 필요합니다. 리소스 ARN 후보는 `arn:aws:dynamodb:<region>:<account>:table/<table>/index/<index>`입니다. 판매 함수의 기존 테이블 GetItem 및 트랜잭션 권한을 사용하며 META 읽기 범위를 확인합니다. 인덱스 ACTIVE 확인 후 신규 판매 버전과 라우트를 활성화합니다. [키, 투영, 배포 순서 및 롤백](ranking-design.md)
+
+## Step 9.8 낚시 함수 설정
+
+기존 낚시 Lambda와 인증·정책 래퍼를 유지합니다. 새 패키지의 `FishingRuntime` 기본 정책이 `FISHING_COOLDOWN_MS`를 읽습니다. 양의 10진 정수 문자열은 밀리초 간격을 활성화하고, 누락 또는 `0`은 기능을 끕니다. 문자, 음수, 소수, 빈 값, 38자리를 초과한 값은 설정 오류입니다. 최종 운영 값은 팀이 정하고 C가 명시적으로 설정합니다. 동일 낚시 트래픽을 활성·비활성 버전에 섞으면 비활성 경로가 제한을 적용하지 않습니다.
+
+테이블 이관은 필요하지 않습니다. 활성화 경로는 기존 META에 `last_fishing_at_ms`를 기록하며, META `GetItem`과 트랜잭션 내 `UpdateItem` 권한을 사용합니다. 기존 테이블 전체의 해당 권한이 이미 있으면 추가 권한은 없습니다. 조건 실패의 이전 값 반환 권한은 이 변경에 필요하지 않습니다. C의 HTTP 오류 매핑에 `fishing_cooldown`의 429 후보를 추가합니다. 실환경에서는 서로 다른 키로 동시 낚시, 같은 키 중복과 응답 유실, 경계 직전·정확한 경계, 판매·강화와 META 경합, IAM과 실행 시간 예산을 확인합니다.

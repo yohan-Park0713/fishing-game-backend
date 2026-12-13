@@ -21,6 +21,7 @@ def lambda_handler(
             request_id=trace,
             engine=deps.engine,
             reward_quantity=deps.reward_quantity,
+            cooldown_ms=deps.cooldown_ms,
         )
 
         def project() -> dict:

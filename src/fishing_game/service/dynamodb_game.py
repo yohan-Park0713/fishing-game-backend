@@ -1,6 +1,7 @@
 """Compose trusted service inputs with persistent DynamoDB transactions."""
 
 from collections.abc import Callable
+from time import time_ns
 
 from fishing_game.common.errors import (
     CommittedResponseUnavailableError,
@@ -21,7 +22,7 @@ from fishing_game.model.identifiers import RequestId, UserId
 from fishing_game.model.market_price import MarketPolicy, MarketQuote
 from fishing_game.model.sale import SaleRequest, SaleResult
 from fishing_game.model.upgrade import UpgradeRequest, UpgradeResult, UpgradeTransition
-from fishing_game.repository.dynamodb_context import OperationContext
+from fishing_game.repository.dynamodb_context import FishingCooldown, OperationContext
 from fishing_game.repository.dynamodb_executor import DynamoDBExecutor
 from fishing_game.repository.dynamodb_reader import DynamoDBReader
 from fishing_game.repository.dynamodb_transactions import DynamoDBTransactions
@@ -38,16 +39,23 @@ def _resolve_policy[T](value: T | Callable[[], T]) -> T:
         raise InternalProcessingError("Server policy could not be resolved") from None
 
 
+def _unix_time_ms() -> int:
+    return time_ns() // 1_000_000
+
+
 class DynamoDBGameService:
     def __init__(
         self,
         reader: DynamoDBReader,
         transactions: DynamoDBTransactions,
         executor: DynamoDBExecutor,
+        *,
+        clock_ms: Callable[[], int] = _unix_time_ms,
     ) -> None:
         self._reader = reader
         self._transactions = transactions
         self._executor = executor
+        self._clock_ms = clock_ms
 
     def _user_operation(
         self, context: OperationContext, prepare: Callable[[], tuple[dict, dict]]
@@ -76,17 +84,32 @@ class DynamoDBGameService:
         request_id: RequestId,
         engine: FishingEngine,
         reward_quantity: Callable[[FishingResult], int],
+        cooldown_ms: int | Callable[[], int] = 0,
     ) -> tuple[FishingResult, int]:
         context = OperationContext.for_request(
             user_id, Operation.FISHING, key, request_id
         )
 
         def prepare() -> tuple[dict, dict]:
+            try:
+                duration = require_storage_int(_resolve_policy(cooldown_ms))
+            except InputValidationError:
+                raise InternalProcessingError(
+                    "Invalid fishing cooldown policy"
+                ) from None
+            cooldown = None
+            if duration:
+                previous = self._reader.get_last_fishing_at_ms(user_id)
+                try:
+                    now = require_storage_int(_resolve_policy(self._clock_ms))
+                except InputValidationError:
+                    raise InternalProcessingError("Invalid server clock") from None
+                cooldown = FishingCooldown(now, duration, previous)
             result = engine.draw()
             quantity = reward_quantity(result)
             return (
                 self._transactions.build_fishing_reward(
-                    context, result, quantity=quantity
+                    context, result, quantity=quantity, cooldown=cooldown
                 ),
                 {"fish_id": result.fish_id, "quantity": quantity},
             )
@@ -122,7 +145,10 @@ class DynamoDBGameService:
         def prepare() -> tuple[dict, dict]:
             sale = prepare_sale(request, self._reader.get_unit_price)
             cycle = _resolve_policy(cycle_id)
-            return self._transactions.build_sale(context, sale, cycle_id=cycle), {
+            previous = self._reader.get_sales_revenue(request.user_id)
+            return self._transactions.build_sale(
+                context, sale, cycle_id=cycle, previous_revenue=previous
+            ), {
                 "fish_id": request.fish_id,
                 "quantity": request.quantity,
                 "unit_price": sale.unit_price,

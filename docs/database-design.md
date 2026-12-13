@@ -206,3 +206,15 @@ Stubber는 SDK 요청과 오류 응답을 검증하고, 로컬 메모리 테스�
 판매의 재고 차감과 업그레이드의 잔액 차감에 `ReturnValuesOnConditionCheckFailure=ALL_OLD`를 요청합니다. 단일 조건 실패의 위치가 요청 작업과 일치하고, 해당 키의 실패 당시 항목에서 범위 내 비음수 정수가 필요한 수량·비용보다 적었음을 확인한 경우에만 부족 오류로 변환합니다. 낚시의 독립적인 사용자 존재 조건이 유일하게 실패한 경우에는 미존재를 확정할 수 있습니다.
 
 실패 당시 항목이 없거나 취소 사유가 누락된 경우, 복수 조건 실패, 가격 변경과 범위 위반에는 부족 오류를 추정하지 않습니다. 사후 상태는 다른 쓰기 때문에 달라졌을 수 있습니다. 신규 스키마나 트랜잭션 작업은 추가하지 않았습니다. 실패 항목 반환 권한 및 실제 SDK 응답 형태는 C 담당과 실환경에서 확인할 항목입니다. [DynamoDB 취소 사유](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_CancellationReason.html) · [DynamoDB Update](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Update.html)
+
+## Step 9.7 랭킹 추가 설계
+
+기존 게임 테이블 사용자 META에 `total_sales_revenue`(N)와 `ranking_pk`(S)를 첫 판매 때 추가합니다. 기존 기본 키는 유지합니다. 희소 GSI의 키·투영과 판매 조건, 집계 시작점은 [랭킹 설계](ranking-design.md)에 있습니다.
+
+## Step 9.8 낚시 시각 조건
+
+활성화 시 `USER#<id>/META`에 선택 속성 `last_fishing_at_ms`(N)를 기록합니다. 키·인덱스 변경이나 이관은 필요 없습니다. 기존 멱등 결과가 없으면 META를 강하게 읽어 존재와 시각의 정확한 정수 표현을 검증합니다. 속성이 없는 정상 META는 첫 낚시가 가능합니다.
+
+기존 사용자 존재 ConditionCheck 자리를 하나의 조건부 META Update로 교체합니다. 사용자 존재는 항상 요구하고, 이전 시각이 없으면 여전히 속성이 없어야 하며, 이전 시각이 있으면 검증한 값과 일치하고 `이전 시각 ≤ 계획의 서버 시각 - 쿨다운`이어야 합니다. 이후 인벤토리 증가와 조건부 멱등 결과 Put을 같은 트랜잭션에서 처리합니다. 같은 계획 재전송에서는 타임스탬프와 ClientRequestToken을 유지합니다. 서버 시계가 뒤로 움직이면 저장 시각을 덮어쓰지 않습니다. 동시 판매·강화가 같은 META를 수정할 때 트랜잭션 경합이 추가될 수 있으며 낚시 Update는 잔액이나 누적 판매 수익을 변경하지 않습니다.
+
+기록되는 시각은 서버가 계획을 준비할 때 측정한 Unix epoch 밀리초입니다. DynamoDB 커밋 시각을 사용하지 않으므로 네트워크·SDK 재시도로 커밋이 지연될 경우, 두 실제 커밋 사이의 간격은 설정값과 다를 수 있습니다. 서버 시계 동기화와 Lambda 시간 예산은 배포 환경에서 확인합니다.

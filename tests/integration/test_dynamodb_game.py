@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 import boto3
 import pytest
 from botocore import UNSIGNED
@@ -5,7 +7,7 @@ from botocore.config import Config
 from botocore.httpsession import URLLib3Session
 from botocore.stub import ANY, Stubber
 
-from fishing_game.common.errors import DataConflictError
+from fishing_game.common.errors import DataConflictError, InternalProcessingError
 from fishing_game.common.structured_logging import Operation
 from fishing_game.common.validation import MAX_STORAGE_INTEGER
 from fishing_game.config.dynamodb import DynamoDBSettings
@@ -49,7 +51,10 @@ def setup_game(monkeypatch):
     )
     builder = DynamoDBTransactions(SETTINGS)
     game = DynamoDBGameService(
-        DynamoDBReader(SETTINGS, client), builder, DynamoDBExecutor(client)
+        DynamoDBReader(SETTINGS, client),
+        builder,
+        DynamoDBExecutor(client),
+        clock_ms=lambda: 1000,
     )
     with Stubber(client) as stub:
         yield game, stub, builder
@@ -92,10 +97,12 @@ def test_sale_commits_then_replays_without_reading_price_again(setup_game):
     expect_get(
         stub, "MARKET#fish", "QUOTE", {"price": 101, "version": 1, "cycle_id": 4}
     )
+    expect_get(stub, "USER#person", "META", {"balance": 10})
     stub.add_response(
         "transact_write_items",
         {},
-        builder.build_sale(work, expected, cycle_id=5) | {"ClientRequestToken": ANY},
+        builder.build_sale(work, expected, cycle_id=5, previous_revenue=None)
+        | {"ClientRequestToken": ANY},
     )
     assert game.sell(request, key="sell-key", request_id=trace, cycle_id=5) == expected
     attrs = {"fish_id": "fish", "quantity": 2, "unit_price": 101, "total_amount": 202}
@@ -126,10 +133,13 @@ def test_sale_closed_bucket_checks_for_prior_commit_and_does_not_replan(setup_ga
     expect_get(
         stub, "MARKET#fish", "QUOTE", {"price": 101, "version": 1, "cycle_id": 4}
     )
+    expect_get(stub, "USER#person", "META", {"balance": 10})
     stub.add_client_error(
         "transact_write_items",
         service_error_code="TransactionCanceledException",
-        expected_params=builder.build_sale(work, SaleResult(request, 101), cycle_id=5)
+        expected_params=builder.build_sale(
+            work, SaleResult(request, 101), cycle_id=5, previous_revenue=None
+        )
         | {"ClientRequestToken": ANY},
         modeled_fields={
             "CancellationReasons": [{"Code": "None"}] * 3
@@ -139,6 +149,115 @@ def test_sale_closed_bucket_checks_for_prior_commit_and_does_not_replan(setup_ga
     expect_result(stub, work)
     with pytest.raises(DataConflictError):
         game.sell(request, key="key", request_id=trace, cycle_id=5)
+
+
+@pytest.mark.parametrize("previous", [205, MAX_STORAGE_INTEGER])
+def test_sale_revenue_snapshot_and_limit(setup_game, previous):
+    game, stub, builder = setup_game
+    work = _sale_work()
+    sale = SaleResult(SaleRequest(USER, "fish", 2), 101)
+    expect_result(stub, work)
+    _quote_read(stub)
+    expect_get(
+        stub,
+        "USER#person",
+        "META",
+        {
+            "balance": 10,
+            "total_sales_revenue": previous,
+            "ranking_pk": "SALES#ALL_TIME",
+        },
+    )
+    plan = builder.build_sale(work, sale, cycle_id=5, previous_revenue=previous)
+    wallet = plan["TransactItems"][2]["Update"]
+    assert "#revenue = :previous" in wallet["ConditionExpression"]
+    assert wallet["ExpressionAttributeValues"][":previous"] == {"N": str(previous)}
+    assert wallet["ExpressionAttributeValues"][":credit"] == {"N": "202"}
+    assert wallet["ExpressionAttributeValues"][":limit"] == {
+        "N": str(MAX_STORAGE_INTEGER - 202)
+    }
+    params = plan | {"ClientRequestToken": ANY}
+    if previous == MAX_STORAGE_INTEGER:
+        stub.add_client_error(
+            "transact_write_items",
+            "TransactionCanceledException",
+            expected_params=params,
+            modeled_fields={
+                "CancellationReasons": [{"Code": "None"}] * 2
+                + [{"Code": "ConditionalCheckFailed"}]
+                + [{"Code": "None"}] * 2
+            },
+        )
+        expect_result(stub, work)
+        with pytest.raises(DataConflictError):
+            game.sell(
+                sale.request, key=work.key, request_id=work.request_id, cycle_id=5
+            )
+    else:
+        stub.add_response("transact_write_items", {}, params)
+        assert (
+            game.sell(
+                sale.request, key=work.key, request_id=work.request_id, cycle_id=5
+            )
+            == sale
+        )
+
+
+@pytest.mark.parametrize("value", ["invalid", Decimal("4.5"), -1])
+def test_sale_corrupt_counter_is_not_overwritten(setup_game, value):
+    game, stub, _ = setup_game
+    work = _sale_work()
+    expect_result(stub, work)
+    _quote_read(stub)
+    expect_get(
+        stub,
+        "USER#person",
+        "META",
+        {
+            "balance": 10,
+            "total_sales_revenue": value,
+            "ranking_pk": "SALES#ALL_TIME",
+        },
+    )
+    with pytest.raises(InternalProcessingError):
+        game.sell(
+            SaleRequest(USER, "fish", 2),
+            key=work.key,
+            request_id=work.request_id,
+            cycle_id=5,
+        )
+
+
+def test_sale_recovers_commit_with_counter_without_another_write(setup_game):
+    game, stub, builder = setup_game
+    work = _sale_work()
+    sale = SaleResult(SaleRequest(USER, "fish", 2), 101)
+    expect_result(stub, work)
+    _quote_read(stub)
+    expect_get(stub, "USER#person", "META", {"balance": 100})
+    stub.add_client_error(
+        "transact_write_items",
+        "UnclassifiedServiceError",
+        http_status_code=503,
+        expected_params=builder.build_sale(
+            work, sale, cycle_id=5, previous_revenue=None
+        )
+        | {"ClientRequestToken": ANY},
+    )
+    expect_result(
+        stub,
+        work,
+        {
+            "fish_id": "fish",
+            "quantity": 2,
+            "unit_price": 101,
+            "total_amount": 202,
+        },
+    )
+    assert (
+        game.sell(sale.request, key=work.key, request_id=work.request_id, cycle_id=5)
+        == sale
+    )
 
 
 def test_upgrade_replay_does_not_read_new_state_or_charge_again(setup_game):
@@ -295,10 +414,12 @@ def test_sale_lambda_replays_and_rejects_same_key_with_different_payload(
     expect_get(
         stub, "MARKET#fish", "QUOTE", {"price": 101, "version": 1, "cycle_id": 4}
     )
+    expect_get(stub, "USER#person", "META", {"balance": 10})
     stub.add_response(
         "transact_write_items",
         {},
-        builder.build_sale(work, sale, cycle_id=5) | {"ClientRequestToken": ANY},
+        builder.build_sale(work, sale, cycle_id=5, previous_revenue=None)
+        | {"ClientRequestToken": ANY},
     )
     with monkeypatch.context() as patch:
         if projection_failure:
@@ -434,10 +555,14 @@ def test_sale_sdk_conditions_preserve_only_proven_classification(
     game, stub, builder = setup_game
     work = _sale_work()
     plan = builder.build_sale(
-        work, SaleResult(SaleRequest(USER, "fish", 2), 101), cycle_id=5
+        work,
+        SaleResult(SaleRequest(USER, "fish", 2), 101),
+        cycle_id=5,
+        previous_revenue=None,
     )
     expect_result(stub, work)
     _quote_read(stub)
+    expect_get(stub, "USER#person", "META", {"balance": 10})
     modeled = None
     if failures is not None:
         reasons = [{"Code": "None"} for _ in plan["TransactItems"]]
@@ -525,6 +650,191 @@ def test_fishing_sdk_existence_condition_proves_missing_user(setup_game):
         {"body": "{}", "idempotencyKey": "fish-key"}, object(), runtime=runtime
     )
     assert response["error_code"] == "resource_not_found"
+
+
+@pytest.mark.parametrize(
+    ("meta", "code"),
+    [
+        (None, "resource_not_found"),
+        ({"last_fishing_at_ms": 901}, "fishing_cooldown"),
+        ({"last_fishing_at_ms": 1100}, "fishing_cooldown"),
+        ({"last_fishing_at_ms": Decimal("900.5")}, "internal_error"),
+        ({"last_fishing_at_ms": True}, "internal_error"),
+    ],
+)
+def test_cooldown_rejects_ineligible_user_without_drawing(setup_game, meta, code):
+    game, stub, _ = setup_game
+    work = OperationContext.for_request(
+        USER, Operation.FISHING, "fish-key", RequestId()
+    )
+    expect_result(stub, work)
+    expect_get(stub, "USER#person", "META", meta)
+    expect_result(stub, work)
+    runtime = FishingRuntime(
+        authenticate=_auth,
+        service=lambda: game,
+        engine=FishingEngine([FishCandidate("fish", 1)], randbelow=_unavailable),
+        reward_quantity=_unavailable,
+        cooldown_ms=100,
+    )
+    response = fishing.lambda_handler(
+        {"body": "{}", "idempotencyKey": work.key}, object(), runtime=runtime
+    )
+    assert response["error_code"] == code
+    assert response["data"] is None
+
+
+@pytest.mark.parametrize("previous", [None, 900])
+@pytest.mark.parametrize("outcome", ["success", "lost", "retry", "canceled"])
+def test_cooldown_atomic_plan_and_recovery(setup_game, previous, outcome):
+    from fishing_game.repository.dynamodb_context import FishingCooldown
+
+    game, stub, builder = setup_game
+    work = OperationContext.for_request(
+        USER, Operation.FISHING, "fish-key", RequestId()
+    )
+    receipt = {"fish_id": "fish", "quantity": 1}
+    expect_result(stub, work)
+    expect_get(
+        stub,
+        "USER#person",
+        "META",
+        {"balance": 50} if previous is None else {"last_fishing_at_ms": previous},
+    )
+    plan = builder.build_fishing_reward(
+        work,
+        FishingResult("fish"),
+        quantity=1,
+        cooldown=FishingCooldown(1000, 100, previous),
+    )
+    assert len(plan["TransactItems"]) == 3
+    meta = plan["TransactItems"][0]["Update"]
+    assert meta["Key"] == {"PK": {"S": "USER#person"}, "SK": {"S": "META"}}
+    assert meta["UpdateExpression"] == "SET #last = :now"
+    assert meta["ConditionExpression"] == (
+        "attribute_exists(#pk) AND "
+        + (
+            "attribute_not_exists(#last)"
+            if previous is None
+            else "#last = :previous AND #last <= :cutoff"
+        )
+    )
+    assert meta["ExpressionAttributeValues"][":now"] == {"N": "1000"}
+    params = plan | {"ClientRequestToken": ANY}
+    if outcome == "canceled":
+        stub.add_client_error(
+            "transact_write_items",
+            "TransactionCanceledException",
+            expected_params=params,
+            modeled_fields={
+                "CancellationReasons": [
+                    {"Code": "ConditionalCheckFailed"},
+                    {"Code": "None"},
+                    {"Code": "None"},
+                ]
+            },
+        )
+        expect_result(stub, work)
+    elif outcome in {"lost", "retry"}:
+        stub.add_client_error(
+            "transact_write_items",
+            "ServiceUnavailable",
+            http_status_code=503,
+            expected_params=params,
+        )
+        expect_result(stub, work, receipt if outcome == "lost" else None)
+        if outcome == "retry":
+            stub.add_response("transact_write_items", {}, params)
+    else:
+        stub.add_response("transact_write_items", {}, params)
+    runtime = FishingRuntime(
+        authenticate=_auth,
+        service=lambda: game,
+        engine=FishingEngine([FishCandidate("fish", 1)], randbelow=lambda _: 0),
+        reward_quantity=lambda _: 1,
+        cooldown_ms=100,
+    )
+    event = {"body": "{}", "idempotencyKey": work.key}
+    response = fishing.lambda_handler(event, object(), runtime=runtime)
+    if outcome == "canceled":
+        assert response["error_code"] == "data_conflict"
+        return
+    assert response["data"] == {"fishId": "fish", "quantity": "1"}
+    expect_result(stub, work, receipt)
+    assert (
+        fishing.lambda_handler(event, object(), runtime=runtime)["data"]
+        == response["data"]
+    )
+
+
+def test_cooldown_reads_only_authenticated_users_meta_and_honors_budget(setup_game):
+    from unittest.mock import Mock
+
+    game, stub, _ = setup_game
+    other = UserId("other")
+    runtime = FishingRuntime(
+        authenticate=lambda _: AuthenticatedUser(other),
+        service=lambda: game,
+        engine=FishingEngine([FishCandidate("fish", 1)]),
+        reward_quantity=_unavailable,
+        cooldown_ms=100,
+    )
+    expect_get(stub, "USER#other", "IDEM#fishing#fish-key")
+    expect_get(stub, "USER#other", "META", {"last_fishing_at_ms": 901})
+    expect_get(stub, "USER#other", "IDEM#fishing#fish-key")
+    event = {"body": "{}", "idempotencyKey": "fish-key"}
+    assert (
+        fishing.lambda_handler(event, object(), runtime=runtime)["error_code"]
+        == "fishing_cooldown"
+    )
+    context = Mock()
+    context.get_remaining_time_in_millis.return_value = 1000
+    assert (
+        fishing.lambda_handler(event, context, runtime=runtime)["error_code"]
+        == "temporarily_unavailable"
+    )
+
+
+def test_invalid_cooldown_configuration_only_blocks_new_fishing(
+    setup_game, monkeypatch
+):
+    game, stub, _ = setup_game
+    monkeypatch.setenv("FISHING_COOLDOWN_MS", "-1")
+    runtime = FishingRuntime(
+        authenticate=_auth,
+        service=lambda: game,
+        engine=FishingEngine([FishCandidate("fish", 1)], randbelow=_unavailable),
+        reward_quantity=_unavailable,
+    )
+    event = {"body": "{}", "idempotencyKey": "fish-key"}
+    work = OperationContext.for_request(
+        USER, Operation.FISHING, "fish-key", RequestId()
+    )
+    expect_result(stub, work)
+    expect_result(stub, work)
+    assert (
+        fishing.lambda_handler(event, object(), runtime=runtime)["error_code"]
+        == "internal_error"
+    )
+    expect_result(stub, work, {"fish_id": "fish", "quantity": 1})
+    assert fishing.lambda_handler(event, object(), runtime=runtime)["data"] == {
+        "fishId": "fish",
+        "quantity": "1",
+    }
+
+
+def test_unauthenticated_fishing_does_not_construct_cooldown_service(setup_game):
+    runtime = FishingRuntime(
+        authenticate=lambda _: None,
+        service=_unavailable,
+        engine=FishingEngine([FishCandidate("fish", 1)], randbelow=_unavailable),
+        reward_quantity=_unavailable,
+        cooldown_ms=_unavailable,
+    )
+    response = fishing.lambda_handler(
+        {"body": "{}", "idempotencyKey": "fish-key"}, object(), runtime=runtime
+    )
+    assert response["error_code"] == "authentication_required"
 
 
 def test_corrupt_receipt_reports_confirmed_commit_without_disclosing_data(setup_game):

@@ -11,6 +11,7 @@ from fishing_game.common.errors import (
     DataConflictError,
     InputValidationError,
     InternalProcessingError,
+    ResourceNotFoundError,
 )
 from fishing_game.common.structured_logging import Operation
 from fishing_game.common.validation import require_identifier, require_type
@@ -23,6 +24,7 @@ from fishing_game.repository.dynamodb_context import OperationContext, SupplySna
 from fishing_game.repository.dynamodb_errors import map_dynamodb_error
 from fishing_game.repository.dynamodb_keys import (
     FISH_PREFIX,
+    SALES_RANKING_PK,
     Key,
     idempotency_key,
     inventory_fish_id,
@@ -105,6 +107,26 @@ class DynamoDBReader:
         item = self._get(user_key(user_id), consistent=consistent)
         with _stored_data():
             return None if item is None else read_integer(item, "balance")
+
+    def get_last_fishing_at_ms(self, user_id: UserId) -> int | None:
+        item = self._get(user_key(user_id))
+        if item is None:
+            raise ResourceNotFoundError("Fishing user does not exist")
+        with _stored_data():
+            if "last_fishing_at_ms" in item:
+                return read_integer(item, "last_fishing_at_ms")
+            return None
+
+    def get_sales_revenue(self, user_id: UserId) -> int | None:
+        """Read the validated counter snapshot for a conditional sale update."""
+        item = self._get(user_key(user_id))
+        if item is None or {"total_sales_revenue", "ranking_pk"}.isdisjoint(item):
+            return None
+        with _stored_data():
+            revenue = read_integer(item, "total_sales_revenue")
+            if read_string(item, "ranking_pk") != SALES_RANKING_PK or revenue == 0:
+                raise InputValidationError("Invalid stored ranking attributes")
+            return revenue
 
     def get_inventory_quantity(
         self, user_id: UserId, fish_id: str, *, consistent: bool = True

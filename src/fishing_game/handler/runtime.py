@@ -17,7 +17,8 @@ from fishing_game.common.errors import (
     InternalProcessingError,
 )
 from fishing_game.common.structured_logging import Operation, OperationJsonFormatter
-from fishing_game.config.dynamodb import DynamoDBSettings
+from fishing_game.config.dynamodb import DynamoDBSettings, ranking_index_name
+from fishing_game.config.fishing import fishing_cooldown_ms
 from fishing_game.handler.authentication import (
     AuthenticatedUser,
     AuthorizedMarketJob,
@@ -27,7 +28,7 @@ from fishing_game.handler.authentication import (
 from fishing_game.handler.processing import (
     Response,
     process_market_request,
-    process_profile_request,
+    process_read_request,
     process_user_request,
 )
 from fishing_game.handler.request import UserRequest
@@ -40,11 +41,13 @@ from fishing_game.repository.dynamodb_executor import (
     transaction_client_config,
 )
 from fishing_game.repository.dynamodb_numbers import from_dynamodb_integer
+from fishing_game.repository.dynamodb_ranking import DynamoDBRankingReader
 from fishing_game.repository.dynamodb_reader import DynamoDBReader
 from fishing_game.repository.dynamodb_transactions import DynamoDBTransactions
 from fishing_game.service.dynamodb_game import DynamoDBGameService
 from fishing_game.service.fishing import FishingEngine
 from fishing_game.service.profile import ProfileService
+from fishing_game.service.ranking import RankingService
 
 
 def _dynamodb_connection() -> tuple[DynamoDBSettings, BaseClient]:
@@ -74,6 +77,17 @@ def game_service() -> DynamoDBGameService:
 def profile_service() -> ProfileService:
     settings, client = _dynamodb_connection()
     return ProfileService(DynamoDBReader(settings, client))
+
+
+@cache
+def ranking_service() -> RankingService:
+    require_io_budget()
+    try:
+        index = ranking_index_name()
+    except InputValidationError:
+        raise InternalProcessingError("Ranking index setting is unavailable") from None
+    settings, client = _dynamodb_connection()
+    return RankingService(DynamoDBRankingReader(settings, client, index))
 
 
 @cache
@@ -107,9 +121,16 @@ class ProfileRuntime:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class RankingRuntime:
+    authenticate: UserAuthenticator
+    service: Callable[[], RankingService] = ranking_service
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class FishingRuntime(UserRuntime):
     engine: FishingEngine
     reward_quantity: Callable[[FishingResult], int]
+    cooldown_ms: int | Callable[[], int] = fishing_cooldown_ms
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -227,12 +248,13 @@ def dispatch_market(
     return _response(outcome, retry_scope="same_market_cycle")
 
 
-def dispatch_profile(
+def dispatch_read[R: (ProfileRuntime, RankingRuntime)](
     event: object,
     context: object,
     *,
-    runtime: ProfileRuntime | None,
-    execute: Callable[[ProfileRuntime, AuthenticatedUser], dict],
+    operation: Operation,
+    runtime: R | None,
+    execute: Callable[[R, AuthenticatedUser], dict],
 ) -> dict:
     evidence = (
         {"requestContext": event.get("requestContext")}
@@ -248,12 +270,13 @@ def dispatch_profile(
             or event.keys() - {"requestContext", "body"}
             or event.get("body") not in (None, "")
         ):
-            raise InputValidationError("Expected a profile request without a body")
+            raise InputValidationError("Expected a read request without a body")
         with invocation_budget(_remaining_time(context)):
             require_io_budget()
             return execute(runtime, user)
 
-    outcome = process_profile_request(
+    outcome = process_read_request(
+        operation=operation,
         auth_context=InvocationEvidence(evidence, context),
         authenticate=runtime.authenticate if runtime is not None else _deny,
         execute=run,
