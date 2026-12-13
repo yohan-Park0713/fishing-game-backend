@@ -37,4 +37,10 @@
 | `committed_response_unavailable` | 쓰기는 확인됐지만 결과를 변환하지 못했습니다. 기존 키와 입력으로 조회·재호출하며 새 키를 발급하지 않습니다. |
 | `authentication_required`, `invalid_input`, `resource_not_found`, `internal_error` | 각각 인증 복구, 입력 확인, 자원 상태 확인, 오류 표시와 추적 ID 보존에 사용합니다. |
 
-최초 사용자 초기화, 인벤토리·잔액·시세 조회의 화면 및 API 요구는 아직 확정되지 않았습니다. 구현과 인프라 조립이 필요한 항목을 별도로 정리했습니다. [팀 합의 체크리스트](team-integration-checklist.md)
+최초 사용자 초기화와 시세 조회의 화면 및 API 요구는 팀 합의 대상입니다. [팀 합의 체크리스트](team-integration-checklist.md)
+
+## 내 프로필 조회
+
+`GET /me`는 인증 헤더만 보내며 본문, `userId`, 멱등성 키를 생략합니다. 온라인 `Backend.fetch_profile()`에서 호출하고, 성공 시 `GameState.apply_profile()`로 `balance`, `inventory`, `upgrades.rod`를 반영합니다. 로그인 직후와 재접속·결과 확인 시 활용할 수 있습니다. 오래된 조회 응답이 최신 작업 결과를 덮어쓰지 않도록 적용 순서를 관리합니다.
+
+금액·수량·단계는 10진 문자열입니다. Godot 변환 전에 64비트 범위를 확인합니다. `resource_not_found`는 META 누락, `data_conflict`는 필수 rod 상태 누락입니다. 두 경우 현재 표시 상태를 임의로 0으로 덮어쓰지 않습니다. [응답 및 오류 후보](api-contract.md#step-96-get-me-연동-후보)

@@ -117,3 +117,16 @@ def process_market_request[T](
         return execute(job, request_id)
 
     return _process(Operation.MARKET_PRICE, logger, dispatch)
+
+
+def process_profile_request[T](
+    *,
+    auth_context: object,
+    authenticate: UserAuthenticator,
+    execute: Callable[[AuthenticatedUser], T],
+    logger: logging.Logger,
+) -> Response[T]:
+    def dispatch(_: RequestId) -> T:
+        return execute(_authorize(authenticate, auth_context, AuthenticatedUser))
+
+    return _process(Operation.PROFILE, logger, dispatch)

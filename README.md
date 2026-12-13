@@ -141,3 +141,11 @@ Step 7.2는 키·숫자 매핑과 로컬 요청 검증부터 시작합니다. Le
 - [팀 연동 체크리스트](docs/team-integration-checklist.md)
 
 직접 DynamoDB 경로의 순차·동시성 검증과 테스트 데이터 정리는 [실제 AWS 검증 기록](docs/aws-validation.md)에 있습니다. 실제 게임 호출을 열려면 인증·인가 어댑터, REST·WebSocket 라우팅, 서버 정책, 실행 권한과 배포 런타임을 합의해야 합니다.
+
+## Step 9.5.1 개발 환경 보안 조치
+
+Python 3.13.2 프로젝트 가상환경의 pip를 24.3.1에서 26.2로 갱신했습니다. 갱신 전 개발 환경 검사에서 pip 권고 6종이 보고됐고, 갱신 후 개발 환경과 Lambda 런타임 잠금 파일의 pip-audit에서 알려진 취약점이 발견되지 않았습니다. pip check도 통과했습니다.
+
+## Step 9.6 사용자 프로필 조회
+
+`fishing_game.handler.profile.lambda_handler`는 인증된 사용자의 잔액, 인벤토리, 낚싯대 강화 상태를 읽기 전용으로 반환합니다. 기존 키와 강한 일관성 조회를 사용하며 인벤토리의 모든 페이지를 읽습니다. 라우팅과 운영 인증 조립은 C 연동 단계에 남아 있습니다. [API 계약 후보](docs/api-contract.md#step-96-get-me-연동-후보) · [Lambda 연동](docs/lambda-integration.md#step-96-프로필-함수)

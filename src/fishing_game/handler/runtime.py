@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from functools import cache
 
 import boto3
+from botocore.client import BaseClient
 
 from fishing_game.common.errors import (
     AuthenticationError,
@@ -18,6 +19,7 @@ from fishing_game.common.errors import (
 from fishing_game.common.structured_logging import Operation, OperationJsonFormatter
 from fishing_game.config.dynamodb import DynamoDBSettings
 from fishing_game.handler.authentication import (
+    AuthenticatedUser,
     AuthorizedMarketJob,
     MarketAuthorizer,
     UserAuthenticator,
@@ -25,6 +27,7 @@ from fishing_game.handler.authentication import (
 from fishing_game.handler.processing import (
     Response,
     process_market_request,
+    process_profile_request,
     process_user_request,
 )
 from fishing_game.handler.request import UserRequest
@@ -41,11 +44,10 @@ from fishing_game.repository.dynamodb_reader import DynamoDBReader
 from fishing_game.repository.dynamodb_transactions import DynamoDBTransactions
 from fishing_game.service.dynamodb_game import DynamoDBGameService
 from fishing_game.service.fishing import FishingEngine
+from fishing_game.service.profile import ProfileService
 
 
-@cache
-def game_service() -> DynamoDBGameService:
-    """Build once on the first eligible request in a warm execution environment."""
+def _dynamodb_connection() -> tuple[DynamoDBSettings, BaseClient]:
     require_io_budget()
     try:
         settings = DynamoDBSettings.from_env()
@@ -54,11 +56,24 @@ def game_service() -> DynamoDBGameService:
     client = boto3.client(
         "dynamodb", region_name=settings.region, config=transaction_client_config()
     )
+    return settings, client
+
+
+@cache
+def game_service() -> DynamoDBGameService:
+    """Build once on the first eligible request in a warm execution environment."""
+    settings, client = _dynamodb_connection()
     return DynamoDBGameService(
         DynamoDBReader(settings, client),
         DynamoDBTransactions(settings),
         DynamoDBExecutor(client),
     )
+
+
+@cache
+def profile_service() -> ProfileService:
+    settings, client = _dynamodb_connection()
+    return ProfileService(DynamoDBReader(settings, client))
 
 
 @cache
@@ -83,6 +98,12 @@ class InvocationEvidence:
 class UserRuntime:
     authenticate: UserAuthenticator
     service: Callable[[], DynamoDBGameService] = game_service
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProfileRuntime:
+    authenticate: UserAuthenticator
+    service: Callable[[], ProfileService] = profile_service
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -132,7 +153,7 @@ def _remaining_time(context: object) -> Callable[[], int] | None:
     return remaining if callable(remaining) else None
 
 
-def _response(response: Response[dict], *, retry_scope: str) -> dict:
+def _response(response: Response[dict], *, retry_scope: str | None = None) -> dict:
     envelope = {
         "request_id": response.request_id,
         "ok": response.ok,
@@ -141,7 +162,7 @@ def _response(response: Response[dict], *, retry_scope: str) -> dict:
         if response.error_code is not None
         else None,
     }
-    if response.error_code in {
+    if retry_scope is not None and response.error_code in {
         ErrorCode.COMMIT_OUTCOME_UNKNOWN,
         ErrorCode.COMMITTED_RESPONSE_UNAVAILABLE,
     }:
@@ -204,3 +225,38 @@ def dispatch_market(
         logger=_logger(),
     )
     return _response(outcome, retry_scope="same_market_cycle")
+
+
+def dispatch_profile(
+    event: object,
+    context: object,
+    *,
+    runtime: ProfileRuntime | None,
+    execute: Callable[[ProfileRuntime, AuthenticatedUser], dict],
+) -> dict:
+    evidence = (
+        {"requestContext": event.get("requestContext")}
+        if isinstance(event, dict)
+        else {}
+    )
+
+    def run(user: AuthenticatedUser) -> dict:
+        if runtime is None:
+            raise AuthenticationError("Authentication adapter is required")
+        if (
+            not isinstance(event, dict)
+            or event.keys() - {"requestContext", "body"}
+            or event.get("body") not in (None, "")
+        ):
+            raise InputValidationError("Expected a profile request without a body")
+        with invocation_budget(_remaining_time(context)):
+            require_io_budget()
+            return execute(runtime, user)
+
+    outcome = process_profile_request(
+        auth_context=InvocationEvidence(evidence, context),
+        authenticate=runtime.authenticate if runtime is not None else _deny,
+        execute=run,
+        logger=_logger(),
+    )
+    return _response(outcome)

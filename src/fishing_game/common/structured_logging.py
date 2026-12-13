@@ -13,6 +13,7 @@ class Operation(StrEnum):
     FISHING = "fishing"
     SELL = "sell"
     UPGRADE = "upgrade"
+    PROFILE = "profile"
     MARKET_PRICE = "market_price"
 
 

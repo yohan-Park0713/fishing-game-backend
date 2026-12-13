@@ -1,0 +1,26 @@
+"""Read-only profile entry point for the trusted GET /me HTTP adapter."""
+
+from fishing_game.handler.authentication import AuthenticatedUser
+from fishing_game.handler.runtime import (
+    ProfileRuntime,
+    dispatch_profile,
+    render_integer,
+)
+from fishing_game.service.profile import ROD_TARGET
+
+
+def lambda_handler(
+    event: object, context: object, *, runtime: ProfileRuntime | None = None
+) -> dict:
+    def execute(deps: ProfileRuntime, user: AuthenticatedUser) -> dict:
+        profile = deps.service().get_profile(user.user_id)
+        return {
+            "balance": render_integer(profile.balance),
+            "inventory": {
+                fish_id: render_integer(quantity)
+                for fish_id, quantity in profile.inventory
+            },
+            "upgrades": {ROD_TARGET: render_integer(profile.rod_state)},
+        }
+
+    return dispatch_profile(event, context, runtime=runtime, execute=execute)

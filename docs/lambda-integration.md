@@ -57,3 +57,9 @@ SDK 연결 0.5초, 읽기 0.8초, SDK 총 시도 1회를 기준으로 애플리�
 운영에서 수집할 JSON 로그 필드는 `level`, `request_id`, `operation`, `outcome`, `error_code`, `duration_ms`입니다. 인증 증거·요청 본문·멱등성 키·실패 당시 DynamoDB 항목을 로그로 넘기지 않습니다. CloudWatch 구성은 C 담당 범위입니다.
 
 실환경에서는 Linux Python 3.13 콜드 시작 import, 실제 인증과 후속 WebSocket 메시지, 실행 역할과 `ALL_OLD`의 실패 사유 반환, 시세 내부 호출 권한, 중복 요청과 커밋 후 응답 유실·타임아웃, 판매와 구간 마감의 경합을 재검증합니다. 기존 실환경 검증은 DynamoDB 직접 호출 경로를 대상으로 했습니다. [실제 AWS 검증 기록](aws-validation.md)
+
+## Step 9.6 프로필 함수
+
+진입점은 `fishing_game.handler.profile.lambda_handler`입니다. C의 인증된 HTTP `GET /me` 래퍼에서 `lambda_handler(normalized_event, context, runtime=ProfileRuntime(authenticate=authenticate))`로 연결합니다. C의 기존 JWT 인증 어댑터를 재사용하며, `normalized_event`에는 API Gateway가 만든 `requestContext`와 선택적으로 `None` 또는 빈 문자열인 `body`만 전달합니다. 클라이언트가 보낸 본문·쿼리·사용자 ID를 인증 문맥에 합치지 않습니다. 지원하지 않는 HTTP 입력은 HTTP 래퍼에서 거부합니다.
+
+기본 런타임은 기존 리전·테이블 설정을 사용하고 인증과 요청 검증 후 Reader를 지연 생성합니다. 테이블에 `dynamodb:GetItem`(META, UPG#rod)과 `dynamodb:Query`(FISH# 접두사) 권한만 필요합니다. 인덱스·쓰기는 사용하지 않습니다. 기존 1,450ms I/O 시작 제한이 각 읽기에 적용됩니다. META 누락과 필수 rod 누락의 응답은 [프로필 계약](api-contract.md#step-96-get-me-연동-후보)에 정리했습니다. API Gateway 라우팅, 운영 인증 설정, ZIP 재생성 및 AWS 검증은 후속 단계입니다.
