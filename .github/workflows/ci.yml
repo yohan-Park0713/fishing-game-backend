@@ -56,25 +56,35 @@ jobs:
       - name: Report ZIP size and digests
         shell: bash
         run: |
-          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          python - <<'PY'
           import hashlib
+          import os
           import platform
           import zlib
           from pathlib import Path
           from zipfile import ZipFile
 
           path = Path("dist/fishing-game-lambda.zip")
-          print("### Lambda ZIP")
-          print(f"- Size: {path.stat().st_size} bytes")
           with path.open("rb") as stream:
-              print(f"- ZIP SHA-256: {hashlib.file_digest(stream, 'sha256').hexdigest()}")
+              checksum = hashlib.file_digest(stream, "sha256").hexdigest()
           digest = hashlib.sha256()
           with ZipFile(path) as archive:
               for name in sorted(archive.namelist()):
                   digest.update(name.encode("utf-8") + b"\0")
                   digest.update(hashlib.sha256(archive.read(name)).digest())
-          print(f"- Uncompressed member digest: {digest.hexdigest()}")
-          print(f"- Python: {platform.python_version()}, zlib: {zlib.ZLIB_RUNTIME_VERSION}")
+          payload = f"Uncompressed member digest: {digest.hexdigest()}"
+          runtime = f"Python: {platform.python_version()}, zlib: {zlib.ZLIB_RUNTIME_VERSION}"
+          report = "\n".join((
+              "### Lambda ZIP",
+              f"- Size: {path.stat().st_size} bytes",
+              f"- ZIP SHA-256: {checksum}",
+              f"- {payload}",
+              f"- {runtime}",
+          ))
+          print(report)
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+              summary.write(report + "\n")
+          print(f"::notice title=Lambda ZIP provenance::{payload}; {runtime}")
           PY
 
       - name: Upload Lambda ZIP artifact
