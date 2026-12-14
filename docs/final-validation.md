@@ -98,16 +98,17 @@ pytest **530개** 통과(19.19초), Ruff lint·format 통과, Bandit 탐지 0건
 
 | 산출물 | Step 12 기존 ZIP | Step 13.7 최종 ZIP |
 |---|---:|---:|
-| SHA-256 | `1b1e893b2122931bc2c560520310822cc62a0ceca0816e9ba423d6a59cad5a87` | `8a7c9bef757df9d27e03b65882e72adaabed9a0f3e23c1e4a2c45df1c63b06df` |
-| 압축 크기 | 18,158,029 bytes | 18,172,401 bytes |
-| 압축 해제 크기 | 24,560,819 bytes | 24,609,234 bytes |
+| SHA-256 | `1b1e893b2122931bc2c560520310822cc62a0ceca0816e9ba423d6a59cad5a87` | `44a2cd0bb52ca168732d8a3d4b0a898d0598dc23264bc50c091618a95a829478` |
+| 압축 크기 | 18,158,029 bytes | 18,172,517 bytes |
+| 압축 해제 크기 | 24,560,819 bytes | 24,609,686 bytes |
 | ZIP 항목 | 2,316개 | 2,327개 |
 | Python 진입점 | 6개 | 10개 |
 
-경로는 `dist/fishing-game-lambda.zip`입니다. 잠금 파일은 유지했고 B 소스는 49개에서 60개로 늘었습니다. 순수 Python 3.13 의존성은 boto3 1.44.18, botocore 1.44.18, jmespath 1.1.0, python-dateutil 2.9.0.post0, s3transfer 0.19.3, six 1.17.0, urllib3 2.8.0입니다. 압축 크기는 14,372 bytes 늘었습니다. ZIP은 Git에서 제외합니다.
+경로는 `dist/fishing-game-lambda.zip`입니다. 잠금 파일은 유지했고 B 소스는 49개에서 60개로 늘었습니다. 순수 Python 3.13 의존성은 boto3 1.44.18, botocore 1.44.18, jmespath 1.1.0, python-dateutil 2.9.0.post0, s3transfer 0.19.3, six 1.17.0, urllib3 2.8.0입니다. 압축 크기는 14,488 bytes 늘었습니다. ZIP은 Git에서 제외합니다.
 
-- **PASS** — 잠금 해시와 맞는 같은 휠로 두 번 빌드해 SHA-256 일치를 확인했습니다. Windows Python 3.13.2 격리 프로세스에서 진입점 10개 import, JSON 직렬화, 인증·인가 없는 요청 거부, 네트워크 및 AWS 자격 증명 조회 차단을 확인했습니다. 관리·테스트 코드와 개인 환경 설정을 패키지에서 제외했습니다.
+- **PASS** — `git archive`로 추출한 커밋 소스와 잠금 휠로 두 번 빌드해 SHA-256 일치를 확인했습니다. 최초 작업 트리의 혼합 줄바꿈은 ZIP 바이트에 영향을 주므로, 인계 산출물은 커밋에 저장된 소스 바이트로 생성했습니다. Windows Python 3.13.2 격리 프로세스에서 진입점 10개 import, JSON 직렬화, 인증·인가 없는 요청 거부, 네트워크 및 AWS 자격 증명 조회 차단을 확인했습니다. 관리·테스트 코드와 개인 환경 설정을 패키지에서 제외했습니다.
 - **PASS** — Step 13.6 공유 게임 흐름 및 이전 영수증 재조회. Step 13.7 전체 pytest 644개, Ruff lint·format, Bandit, 개발·런타임 잠금 파일 pip-audit, pip check, git diff --check.
+- **PASS** — 공개 대상 소스와 문서의 AWS 키·토큰·개인 키·사용자 경로 패턴을 점검했습니다. 패키지 SDK 항목은 잠금 해시가 일치하는 휠과 바이트 단위로 대조했습니다. 민감 파일과 환경 변수 값은 열지 않았으며, 검사는 알려진 패턴 및 공개 대상 파일에 한정했습니다.
 - **NOT VERIFIED** — 실제 Linux Lambda 실행, C의 JWT·IAM·GSI·라우팅·CORS, A의 화면 연결과 WebSocket 중복 알림 처리. 검증 범위는 Step 14의 승인된 개발 테스트 사용자로 제한합니다.
 
 [A 최종 인계](handoff-client.md) · [C 최종 인계 및 정확한 빌드 명령](handoff-infrastructure.md) · [API 계약](api-contract.md)

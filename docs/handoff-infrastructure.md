@@ -1,14 +1,29 @@
 # C 담당 · 최종 Lambda 및 인프라 인계
 
-B의 GitHub main에서 전달받은 전체 SHA를 체크아웃하고 `git rev-parse HEAD`로 확인합니다. ZIP은 Git에서 제외됩니다. Python 3.13 프로젝트 루트에서 아래 명령으로 만든 후 [최종 검증 기록](final-validation.md)의 크기와 SHA-256을 대조합니다.
+B의 GitHub main에서 전달받은 전체 SHA를 사용합니다. ZIP은 Git에서 제외됩니다. Windows 작업 트리의 줄바꿈 변환에 영향을 받지 않도록 먼저 `git archive`로 저장된 소스 바이트를 꺼냅니다. 다음 명령은 Git이 있는 B 체크아웃 루트의 PowerShell에서 실행합니다. `$releaseSha`에는 전달받은 최종 SHA를 넣습니다.
 
 ```powershell
-.\.venv\Scripts\python.exe -m scripts.build_lambda
-.\.venv\Scripts\python.exe -m scripts.build_lambda --verify-only
-Get-FileHash .\dist\fishing-game-lambda.zip -Algorithm SHA256
+$releaseSha = '<전체-커밋-SHA>'
+$buildDir = Join-Path ([System.IO.Path]::GetTempPath()) ("fishing-release-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $buildDir | Out-Null
+$sourceZip = Join-Path $buildDir 'source.zip'
+git archive --format=zip "--output=$sourceZip" $releaseSha src scripts/build_lambda.py requirements-lambda.txt
+if ($LASTEXITCODE -ne 0) { throw 'Source archive failed' }
+$sourceDir = Join-Path $buildDir 'source'
+Expand-Archive -LiteralPath $sourceZip -DestinationPath $sourceDir
+Push-Location $sourceDir
+try {
+    py -3.13 -m scripts.build_lambda
+    if ($LASTEXITCODE -ne 0) { throw 'Lambda build failed' }
+    py -3.13 -m scripts.build_lambda --verify-only
+    if ($LASTEXITCODE -ne 0) { throw 'Lambda verification failed' }
+    Get-FileHash .\dist\fishing-game-lambda.zip -Algorithm SHA256
+} finally {
+    Pop-Location
+}
 ```
 
-잠금 해시가 일치하는 오프라인 휠은 `-m scripts.build_lambda --wheel-dir <wheel-directory>`로 사용할 수 있습니다. B의 공통 ZIP은 Python 소스와 런타임 의존성을 제공합니다. C의 기존 배포 루트에는 `entry/`, 서버 `config/`, 필요한 실시간 모듈을 함께 조립합니다. 실제 Lambda Handler 설정은 JWT 또는 내부 인가를 연결한 C 래퍼를 가리킵니다.
+`$sourceDir/dist/fishing-game-lambda.zip`의 인계 기준은 **18,172,517 bytes**, SHA-256 `44a2cd0bb52ca168732d8a3d4b0a898d0598dc23264bc50c091618a95a829478`입니다. [최종 검증 기록](final-validation.md)에 압축 해제 크기와 검증 범위를 기록했습니다. 해시 재현은 Windows Python 3.13.2에서 확인했습니다. 잠금 해시가 일치하는 오프라인 휠은 `-m scripts.build_lambda --wheel-dir <wheel-directory>`로 사용할 수 있습니다. B의 공통 ZIP은 Python 소스와 런타임 의존성을 제공합니다. C의 기존 배포 루트에는 `entry/`, 서버 `config/`, 필요한 실시간 모듈을 함께 조립합니다. 실제 Lambda Handler 설정은 JWT 또는 내부 인가를 연결한 C 래퍼를 가리킵니다.
 
 | 호출 | B 진입점 | 런타임 | DynamoDB 최소 권한 후보 |
 |---|---|---|---|
