@@ -23,6 +23,18 @@ def is_http_server_error(error: ClientError) -> bool:
     return type(status) is int and 500 <= status < 600
 
 
+class RecordSnapshotConflict(DataConflictError):
+    """A record compare-and-set failed in a definitively canceled transaction."""
+
+
+def _record_update(action: dict) -> bool:
+    update = action.get("Update", {})
+    names = update.get("ExpressionAttributeNames", {})
+    return names.get("#counter0") in {"total_catches", "registered_species_count"} or (
+        update.get("Key", {}).get("SK", {}).get("S", "").startswith("DEX#")
+    )
+
+
 def condition_failure(error: ClientError, plan: dict) -> DomainError | None:
     """Use only a single proven condition failure from this exact transaction."""
     reasons = error.response.get("CancellationReasons") or []
@@ -34,6 +46,11 @@ def condition_failure(error: ClientError, plan: dict) -> DomainError | None:
         for action, reason in zip(actions, reasons, strict=True)
         if reason.get("Code") not in {None, "None"}
     ]
+    if failures and all(
+        reason.get("Code") == "ConditionalCheckFailed" and _record_update(action)
+        for action, reason in failures
+    ):
+        return RecordSnapshotConflict("Player records changed during the operation")
     if len(failures) != 1:
         return None
     action, reason = failures[0]

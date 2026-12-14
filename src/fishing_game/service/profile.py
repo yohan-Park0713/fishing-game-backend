@@ -3,10 +3,10 @@
 from dataclasses import dataclass
 
 from fishing_game.common.errors import DataConflictError, ResourceNotFoundError
+from fishing_game.model.game_records import DexEntry
 from fishing_game.model.identifiers import UserId
+from fishing_game.model.leaderboard import ROD_TARGET
 from fishing_game.repository.dynamodb_reader import DynamoDBReader
-
-ROD_TARGET = "rod"
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,6 +14,9 @@ class Profile:
     balance: int
     inventory: tuple[tuple[str, int], ...]
     rod_state: int
+    look: int
+    stats: tuple[tuple[str, int], ...]
+    dex: tuple[tuple[str, DexEntry], ...]
 
 
 class ProfileService:
@@ -21,9 +24,10 @@ class ProfileService:
         self._reader = reader
 
     def get_profile(self, user_id: UserId) -> Profile:
-        balance = self._reader.get_balance(user_id, consistent=True)
-        if balance is None:
+        meta = self._reader.get_profile_meta(user_id)
+        if meta is None:
             raise ResourceNotFoundError("User profile does not exist")
+        balance, look, stats = meta
         rod_state = self._reader.get_upgrade_state(user_id, ROD_TARGET, consistent=True)
         if rod_state is None:
             raise DataConflictError("User profile initialization is incomplete")
@@ -34,4 +38,11 @@ class ProfileService:
             )
             if quantity > 0
         )
-        return Profile(balance, inventory, rod_state)
+        return Profile(
+            balance,
+            inventory,
+            rod_state,
+            look,
+            stats,
+            tuple(self._reader.list_dex(user_id)),
+        )

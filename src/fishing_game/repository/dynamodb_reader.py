@@ -1,6 +1,6 @@
 """Read the single-table candidate through an injected low-level client."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 from botocore.client import BaseClient
@@ -16,20 +16,38 @@ from fishing_game.common.errors import (
 from fishing_game.common.structured_logging import Operation
 from fishing_game.common.validation import require_identifier, require_type
 from fishing_game.config.dynamodb import DynamoDBSettings
+from fishing_game.model.appearance import require_look
+from fishing_game.model.game_records import (
+    CATCHES,
+    RARE,
+    REGISTERED,
+    SOLD,
+    STAT_NAMES,
+    DexEntry,
+)
 from fishing_game.model.identifiers import UserId
+from fishing_game.model.leaderboard import ROD_TARGET, RankingKind
 from fishing_game.model.market_price import MarketQuote
 from fishing_game.model.upgrade import UpgradeTransition
 from fishing_game.repository.dynamodb_budget import require_io_budget
 from fishing_game.repository.dynamodb_context import OperationContext, SupplySnapshot
-from fishing_game.repository.dynamodb_errors import map_dynamodb_error
+from fishing_game.repository.dynamodb_errors import (
+    DynamoDBTransientError,
+    map_dynamodb_error,
+)
 from fishing_game.repository.dynamodb_keys import (
+    DEX_PREFIX,
     FISH_PREFIX,
     SALES_RANKING_PK,
+    UPGRADE_PREFIX,
     Key,
+    dex_fish_id,
+    dex_key,
     idempotency_key,
     inventory_fish_id,
     inventory_key,
     policy_key,
+    policy_state,
     quote_key,
     supply_key,
     upgrade_key,
@@ -44,6 +62,7 @@ from fishing_game.repository.dynamodb_mapping import (
 )
 
 _RESULT_FIELDS = {
+    Operation.DEX_REGISTER: {"fish_id": str, "registered": bool},
     Operation.FISHING: {"fish_id": str, "quantity": int},
     Operation.SELL: {
         "fish_id": str,
@@ -68,8 +87,30 @@ def _stored_data():
         raise InternalProcessingError("Invalid stored DynamoDB item") from None
 
 
+def _optional_integer(item: dict, name: str) -> int | None:
+    return read_integer(item, name) if name in item else None
+
+
+def _dex_entry(item: dict) -> DexEntry:
+    return DexEntry(
+        read_integer(item, "total_caught"),
+        read_integer(item, "first_caught_at_ms"),
+        require_type(item["registered"], bool),
+        _optional_integer(item, "registered_at_ms"),
+    )
+
+
 def _read_key(item: dict) -> Key:
     return {"PK": read_string(item, "PK"), "SK": read_string(item, "SK")}
+
+
+def _upgrade_policy(item: dict, current_state: int) -> tuple[UpgradeTransition, str]:
+    transition = UpgradeTransition(
+        read_integer(item, "next_state"), read_integer(item, "cost")
+    )
+    if transition.next_state == current_state:
+        raise InputValidationError("Invalid stored policy transition")
+    return transition, require_identifier(read_string(item, "policy_version"))
 
 
 class DynamoDBReader:
@@ -108,6 +149,56 @@ class DynamoDBReader:
         with _stored_data():
             return None if item is None else read_integer(item, "balance")
 
+    def get_profile_meta(
+        self, user_id: UserId
+    ) -> tuple[int, int, tuple[tuple[str, int], ...]] | None:
+        item = self._get(user_key(user_id), consistent=True)
+        if item is None:
+            return None
+        with _stored_data():
+            look = require_look(read_integer(item, "look")) if "look" in item else 0
+            return (
+                read_integer(item, "balance"),
+                look,
+                tuple(
+                    (public, _optional_integer(item, name) or 0)
+                    for name, public in STAT_NAMES.items()
+                ),
+            )
+
+    def get_leaderboard_score(self, user_id: UserId, kind: RankingKind) -> int:
+        if kind is RankingKind.ROD:
+            return self.get_upgrade_state(user_id, ROD_TARGET) or 0
+        if kind is RankingKind.EARNINGS:
+            return self.get_sales_revenue(user_id) or 0
+        field = {
+            RankingKind.CATCHES: CATCHES,
+            RankingKind.RARE: RARE,
+            RankingKind.DEX: REGISTERED,
+        }[kind]
+        item = self._get(user_key(user_id))
+        with _stored_data():
+            return 0 if item is None else (_optional_integer(item, field) or 0)
+
+    def get_record_counters(
+        self, user_id: UserId, *names: str
+    ) -> dict[str, int | None]:
+        item = self._get(user_key(user_id))
+        if item is None:
+            raise ResourceNotFoundError("User profile does not exist")
+        with _stored_data():
+            return {name: _optional_integer(item, name) for name in names}
+
+    def get_dex_entry(self, user_id: UserId, fish_id: str) -> DexEntry | None:
+        item = self._get(dex_key(user_id, fish_id))
+        with _stored_data():
+            return None if item is None else _dex_entry(item)
+
+    def list_dex(self, user_id: UserId) -> Iterator[tuple[str, DexEntry]]:
+        for item in self._list_user_items(user_id, DEX_PREFIX, consistent=True):
+            with _stored_data():
+                yield dex_fish_id(user_id, _read_key(item)), _dex_entry(item)
+
     def get_last_fishing_at_ms(self, user_id: UserId) -> int | None:
         item = self._get(user_key(user_id))
         if item is None:
@@ -120,6 +211,17 @@ class DynamoDBReader:
     def get_sales_revenue(self, user_id: UserId) -> int | None:
         """Read the validated counter snapshot for a conditional sale update."""
         item = self._get(user_key(user_id))
+        return self._sales_revenue(item)
+
+    def get_sale_counters(self, user_id: UserId) -> tuple[int | None, int | None]:
+        item = self._get(user_key(user_id))
+        with _stored_data():
+            return self._sales_revenue(item), (
+                None if item is None else _optional_integer(item, SOLD)
+            )
+
+    @staticmethod
+    def _sales_revenue(item: dict | None) -> int | None:
         if item is None or {"total_sales_revenue", "ranking_pk"}.isdisjoint(item):
             return None
         with _stored_data():
@@ -138,16 +240,42 @@ class DynamoDBReader:
     def list_inventory(
         self, user_id: UserId, *, consistent: bool = False
     ) -> Iterator[tuple[str, int]]:
-        pk = user_key(user_id)["PK"]
+        for item in self._list_user_items(user_id, FISH_PREFIX, consistent=consistent):
+            with _stored_data():
+                yield (
+                    inventory_fish_id(user_id, _read_key(item)),
+                    read_integer(item, "quantity"),
+                )
+
+    def _list_user_items(
+        self, user_id: UserId, prefix: str, *, consistent: bool
+    ) -> Iterator[dict]:
+        parse_key = inventory_fish_id if prefix == FISH_PREFIX else dex_fish_id
+        yield from self._query_partition(
+            user_key(user_id)["PK"],
+            prefix,
+            consistent=consistent,
+            validate_key=lambda key: parse_key(user_id, key),
+        )
+
+    def _query_partition(
+        self,
+        pk: str,
+        prefix: str,
+        *,
+        consistent: bool,
+        validate_key: Callable[[Key], object],
+        bounded: bool = False,
+    ) -> Iterator[dict]:
         request = {
             "TableName": self._settings.table_name,
             "ConsistentRead": require_type(consistent, bool),
             "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
             "ExpressionAttributeNames": {"#pk": "PK", "#sk": "SK"},
-            "ExpressionAttributeValues": encode_item(
-                {":pk": pk, ":prefix": FISH_PREFIX}
-            ),
+            "ExpressionAttributeValues": encode_item({":pk": pk, ":prefix": prefix}),
         }
+        if bounded:
+            request["Limit"] = 32
         seen_cursors: set[str] = set()
         while True:
             require_io_budget()
@@ -158,19 +286,36 @@ class DynamoDBReader:
             for encoded in page.get("Items", []):
                 with _stored_data():
                     item = decode_item(encoded)
-                    fish_id = inventory_fish_id(user_id, _read_key(item))
-                    quantity = read_integer(item, "quantity")
-                yield fish_id, quantity
+                    validate_key(_read_key(item))
+                yield item
             cursor = page.get("LastEvaluatedKey")
             if not cursor:
                 return
             with _stored_data():
                 key = _read_key(decode_item(cursor))
-                inventory_fish_id(user_id, key)
+                validate_key(key)
                 if key["SK"] in seen_cursors:
-                    raise InputValidationError("Repeated inventory cursor")
+                    raise InputValidationError("Repeated partition query cursor")
                 seen_cursors.add(key["SK"])
+            if bounded and len(seen_cursors) >= 16:
+                raise DynamoDBTransientError("Upgrade policy pagination limit exceeded")
             request["ExclusiveStartKey"] = encode_item(key)
+
+    def list_upgrade_policies(
+        self,
+        target_id: str,
+    ) -> Iterator[tuple[int, UpgradeTransition, str]]:
+        for item in self._query_partition(
+            policy_key(target_id, 0)["PK"],
+            UPGRADE_PREFIX,
+            consistent=True,
+            validate_key=lambda key: policy_state(target_id, key),
+            bounded=True,
+        ):
+            with _stored_data():
+                state = policy_state(target_id, _read_key(item))
+                transition, version = _upgrade_policy(item, state)
+            yield state, transition, version
 
     def get_upgrade_state(
         self, user_id: UserId, target_id: str, *, consistent: bool = True
@@ -186,12 +331,7 @@ class DynamoDBReader:
         if item is None:
             return None
         with _stored_data():
-            transition = UpgradeTransition(
-                read_integer(item, "next_state"), read_integer(item, "cost")
-            )
-            if transition.next_state == current_state:
-                raise InputValidationError("Invalid stored policy transition")
-            return transition, require_identifier(read_string(item, "policy_version"))
+            return _upgrade_policy(item, current_state)
 
     def get_upgrade_transition(
         self, target_id: str, current_state: int

@@ -305,6 +305,8 @@ def test_fishing_ambiguous_write_recovers_without_redraw(setup_game):
         return 3
 
     expect_result(stub, work)
+    expect_get(stub, "USER#person", "META", {"balance": 50})
+    expect_get(stub, "USER#person", "DEX#fish")
     stub.add_client_error(
         "transact_write_items", service_error_code="InternalServerError"
     )
@@ -605,7 +607,9 @@ def test_upgrade_sdk_failure_proves_insufficient_balance(setup_game):
         {"next_state": 1, "cost": 7, "policy_version": "v1"},
     )
     old = plan["TransactItems"][0]["Update"]["Key"] | encode_item({"balance": 4})
-    reasons = [{"Code": "ConditionalCheckFailed", "Item": old}] + [{"Code": "None"}] * 3
+    reasons = [{"Code": "ConditionalCheckFailed", "Item": old}] + [{"Code": "None"}] * (
+        len(plan["TransactItems"]) - 1
+    )
     stub.add_client_error(
         "transact_write_items",
         service_error_code="TransactionCanceledException",
@@ -621,12 +625,16 @@ def test_upgrade_sdk_failure_proves_insufficient_balance(setup_game):
     assert response["error_code"] == "insufficient_balance"
 
 
-def test_fishing_sdk_existence_condition_proves_missing_user(setup_game):
+def test_fishing_sdk_meta_conflict_then_missing_user(setup_game):
     game, stub, builder = setup_game
     trace = RequestId()
     work = OperationContext.for_request(USER, Operation.FISHING, "fish-key", trace)
-    plan = builder.build_fishing_reward(work, FishingResult("fish"), quantity=1)
+    plan = builder.build_fishing_reward(
+        work, FishingResult("fish"), quantity=1, now_ms=1000, counters={}, entry=None
+    )
     expect_result(stub, work)
+    expect_get(stub, "USER#person", "META", {"balance": 50})
+    expect_get(stub, "USER#person", "DEX#fish")
     stub.add_client_error(
         "transact_write_items",
         service_error_code="TransactionCanceledException",
@@ -635,10 +643,14 @@ def test_fishing_sdk_existence_condition_proves_missing_user(setup_game):
                 {"Code": "ConditionalCheckFailed"},
                 {"Code": "None"},
                 {"Code": "None"},
+                {"Code": "None"},
+                {"Code": "None"},
             ]
         },
         expected_params=plan | {"ClientRequestToken": ANY},
     )
+    expect_result(stub, work)
+    expect_get(stub, "USER#person", "META")
     expect_result(stub, work)
     runtime = FishingRuntime(
         authenticate=_auth,
@@ -701,23 +713,25 @@ def test_cooldown_atomic_plan_and_recovery(setup_game, previous, outcome):
         "META",
         {"balance": 50} if previous is None else {"last_fishing_at_ms": previous},
     )
+    expect_get(stub, "USER#person", "DEX#fish")
     plan = builder.build_fishing_reward(
         work,
         FishingResult("fish"),
         quantity=1,
+        now_ms=1000,
+        counters={},
+        entry=None,
         cooldown=FishingCooldown(1000, 100, previous),
     )
-    assert len(plan["TransactItems"]) == 3
+    assert len(plan["TransactItems"]) == 5
     meta = plan["TransactItems"][0]["Update"]
     assert meta["Key"] == {"PK": {"S": "USER#person"}, "SK": {"S": "META"}}
-    assert meta["UpdateExpression"] == "SET #last = :now"
-    assert meta["ConditionExpression"] == (
-        "attribute_exists(#pk) AND "
-        + (
-            "attribute_not_exists(#last)"
-            if previous is None
-            else "#last = :previous AND #last <= :cutoff"
-        )
+    assert meta["UpdateExpression"].endswith("#last = :now")
+    assert meta["ConditionExpression"].startswith("attribute_exists(#pk) AND ")
+    assert meta["ConditionExpression"].endswith(
+        "attribute_not_exists(#last)"
+        if previous is None
+        else "#last = :previous AND #last <= :cutoff"
     )
     assert meta["ExpressionAttributeValues"][":now"] == {"N": "1000"}
     params = plan | {"ClientRequestToken": ANY}
@@ -729,6 +743,8 @@ def test_cooldown_atomic_plan_and_recovery(setup_game, previous, outcome):
             modeled_fields={
                 "CancellationReasons": [
                     {"Code": "ConditionalCheckFailed"},
+                    {"Code": "ConditionalCheckFailed"},
+                    {"Code": "None"},
                     {"Code": "None"},
                     {"Code": "None"},
                 ]
@@ -964,3 +980,357 @@ def test_market_commit_with_503_uses_stored_result_through_lambda(
         market_price.lambda_handler({}, object(), runtime=runtime)["data"]["price"]
         == "95"
     )
+
+
+@pytest.mark.parametrize("mode", ["new", "already", "lost", "conflict"])
+def test_dex_registration_and_replay(setup_game, mode):
+    from fishing_game.handler import dex_register
+    from fishing_game.handler.runtime import DexRuntime
+    from fishing_game.model.game_records import DexEntry
+
+    game, stub, builder = setup_game
+    work = OperationContext.for_request(
+        USER, Operation.DEX_REGISTER, "dex-key", RequestId(), fish_id="fish"
+    )
+    expect_result(stub, work)
+    before = DexEntry(3, 750, mode == "already", 950 if mode == "already" else None)
+    item = {
+        "total_caught": 3,
+        "first_caught_at_ms": 750,
+        "registered": before.registered,
+    }
+    if before.registered:
+        item["registered_at_ms"] = 950
+    expect_get(stub, "USER#person", "DEX#fish", item)
+    if not before.registered:
+        expect_get(stub, "USER#person", "META", {"registered_species_count": 2})
+    plan = builder.build_dex_registration(
+        work,
+        "fish",
+        before,
+        registered_at_ms=1000,
+        previous_count=2,
+    )
+    assert len(plan["TransactItems"]) == (2 if before.registered else 4)
+    if not before.registered:
+        meta, dex, projection, receipt = plan["TransactItems"]
+        assert projection["Put"]["Item"]["leaderboard_score"] == {"N": "3"}
+        assert meta["Update"]["ExpressionAttributeValues"][":new0"] == {"N": "3"}
+        assert dex["Update"]["ExpressionAttributeValues"][":now"] == {"N": "1000"}
+        assert dex["Update"]["ExpressionAttributeValues"][":total"] == {"N": "3"}
+        assert receipt["Put"]["ConditionExpression"] == "attribute_not_exists(#pk)"
+    params = plan | {"ClientRequestToken": ANY}
+    saved = {"fish_id": "fish", "registered": True}
+    if mode == "lost":
+        stub.add_client_error(
+            "transact_write_items",
+            "ServiceUnavailable",
+            http_status_code=503,
+            expected_params=params,
+        )
+        expect_result(stub, work, saved)
+    elif mode == "conflict":
+        stub.add_client_error(
+            "transact_write_items",
+            "TransactionCanceledException",
+            expected_params=params,
+            modeled_fields={
+                "CancellationReasons": [
+                    {"Code": "None"},
+                    {"Code": "ConditionalCheckFailed"},
+                    {"Code": "None"},
+                    {"Code": "None"},
+                ]
+            },
+        )
+        expect_result(stub, work)
+        before = DexEntry(3, 750, True, 990)
+        expect_get(
+            stub,
+            "USER#person",
+            "DEX#fish",
+            item | {"registered": True, "registered_at_ms": 990},
+        )
+        stub.add_response(
+            "transact_write_items",
+            {},
+            builder.build_dex_registration(
+                work,
+                "fish",
+                before,
+                registered_at_ms=990,
+                previous_count=None,
+            )
+            | {"ClientRequestToken": ANY},
+        )
+    else:
+        stub.add_response("transact_write_items", {}, params)
+    runtime = DexRuntime(
+        authenticate=_auth,
+        service=lambda: game,
+        allowed_fish_ids=frozenset({"fish", "other"}),
+    )
+    event = {"body": '{"fishId":"fish"}', "idempotencyKey": work.key}
+    assert dex_register.lambda_handler(event, object(), runtime=runtime)["data"] == {
+        "fishId": "fish",
+        "registered": True,
+    }
+    expect_result(stub, work, saved)
+    assert dex_register.lambda_handler(event, object(), runtime=runtime)["ok"]
+    expect_result(stub, work, saved)
+    assert (
+        dex_register.lambda_handler(
+            event | {"body": '{"fishId":"other"}'},
+            object(),
+            runtime=runtime,
+        )["error_code"]
+        == "data_conflict"
+    )
+
+
+@pytest.mark.parametrize(
+    ("fish", "attrs", "code"),
+    [
+        ("unknown", None, "invalid_input"),
+        ("fish", None, "resource_not_found"),
+        (
+            "fish",
+            {"total_caught": True, "registered": False, "first_caught_at_ms": 4},
+            "internal_error",
+        ),
+    ],
+)
+def test_dex_registration_rejects_untrusted_or_missing_data(
+    setup_game, fish, attrs, code
+):
+    from fishing_game.handler import dex_register
+    from fishing_game.handler.runtime import DexRuntime
+
+    game, stub, _ = setup_game
+    work = OperationContext.for_request(
+        USER, Operation.DEX_REGISTER, "dex-key", RequestId(), fish_id=fish
+    )
+    expect_result(stub, work)
+    if fish == "fish":
+        expect_get(stub, "USER#person", "DEX#fish", attrs)
+    expect_result(stub, work)
+    runtime = DexRuntime(
+        authenticate=_auth, service=lambda: game, allowed_fish_ids=frozenset({"fish"})
+    )
+    assert (
+        dex_register.lambda_handler(
+            {"body": '{"fishId":"' + fish + '"}', "idempotencyKey": work.key},
+            object(),
+            runtime=runtime,
+        )["error_code"]
+        == code
+    )
+
+
+def test_dex_default_denies_and_authentic_user_cannot_submit_other_user_id(setup_game):
+    from fishing_game.handler import dex_register
+    from fishing_game.handler.runtime import DexRuntime
+
+    game, _, _ = setup_game
+    runtime = DexRuntime(
+        authenticate=_auth, service=lambda: game, allowed_fish_ids=frozenset({"fish"})
+    )
+    assert (
+        dex_register.lambda_handler({}, None)["error_code"] == "authentication_required"
+    )
+    assert (
+        dex_register.lambda_handler(
+            {
+                "body": '{"fishId":"fish","userId":"victim"}',
+                "idempotencyKey": "dex-key",
+            },
+            object(),
+            runtime=runtime,
+        )["error_code"]
+        == "invalid_input"
+    )
+
+
+def test_fishing_first_discovery_race_replans_without_redrawing(setup_game):
+    from fishing_game.model.game_records import CATCHES, RARE, DexEntry
+
+    game, stub, builder = setup_game
+    work = OperationContext.for_request(
+        USER, Operation.FISHING, "fish-key", RequestId()
+    )
+    species = "starlight_koi"
+    result = FishingResult(species)
+    expect_result(stub, work)
+    expect_get(stub, "USER#person", "META", {"balance": 50})
+    expect_get(stub, "USER#person", "DEX#" + species)
+    first = builder.build_fishing_reward(
+        work,
+        result,
+        quantity=3,
+        now_ms=1000,
+        counters={},
+        entry=None,
+        rare=True,
+    )
+    stub.add_client_error(
+        "transact_write_items",
+        "TransactionCanceledException",
+        modeled_fields={
+            "CancellationReasons": [
+                {"Code": "None"},
+                {"Code": "None"},
+                {"Code": "ConditionalCheckFailed"},
+                {"Code": "None"},
+                {"Code": "None"},
+                {"Code": "None"},
+            ]
+        },
+        expected_params=first | {"ClientRequestToken": ANY},
+    )
+    expect_result(stub, work)
+    expect_get(
+        stub,
+        "USER#person",
+        "META",
+        {CATCHES: 2, RARE: 2, "discovered_species_count": 1},
+    )
+    expect_get(
+        stub,
+        "USER#person",
+        "DEX#" + species,
+        {"total_caught": 2, "registered": False, "first_caught_at_ms": 970},
+    )
+    second = builder.build_fishing_reward(
+        work,
+        result,
+        quantity=3,
+        now_ms=1000,
+        counters={CATCHES: 2, RARE: 2},
+        entry=DexEntry(2, 970, False, None),
+        rare=True,
+    )
+    meta, _, dex, catches, rare, _ = second["TransactItems"]
+    assert catches["Put"]["Item"]["leaderboard_score"] == {"N": "5"}
+    assert rare["Put"]["Item"]["leaderboard_score"] == {"N": "5"}
+    assert meta["Update"]["ExpressionAttributeValues"][":new0"] == {"N": "5"}
+    assert meta["Update"]["ExpressionAttributeValues"][":new1"] == {"N": "5"}
+    assert (
+        "discovered_species_count"
+        not in meta["Update"]["ExpressionAttributeNames"].values()
+    )
+    assert dex["Update"]["UpdateExpression"] == "SET #total = :total"
+    stub.add_response("transact_write_items", {}, second | {"ClientRequestToken": ANY})
+    tickets = iter([0])
+    assert game.fish(
+        USER,
+        key=work.key,
+        request_id=RequestId(),
+        engine=FishingEngine(
+            [FishCandidate(species, 1)], randbelow=lambda _: next(tickets)
+        ),
+        reward_quantity=lambda _: 3,
+    ) == (result, 3)
+
+
+def test_invalid_sold_quantity_is_not_reinitialized(setup_game):
+    game, stub, _ = setup_game
+    work = _sale_work()
+    expect_result(stub, work)
+    _quote_read(stub)
+    expect_get(
+        stub,
+        "USER#person",
+        "META",
+        {"balance": 50, "total_sold_quantity": Decimal("1.5")},
+    )
+    expect_result(stub, work)
+    runtime = SaleRuntime(
+        authenticate=_auth, service=lambda: game, supply_cycle=lambda: 5
+    )
+    assert (
+        sell.lambda_handler(_sale_event(), object(), runtime=runtime)["error_code"]
+        == "internal_error"
+    )
+
+
+def test_fishing_http_replay_keeps_event_handoff_and_receipt_contract(setup_game):
+    game, stub, builder = setup_game
+    runtime = FishingRuntime(
+        authenticate=_auth,
+        service=lambda: game,
+        engine=FishingEngine([FishCandidate("golden_carp", 1)], randbelow=lambda _: 0),
+        reward_quantity=lambda _: 2,
+        cooldown_ms=0,
+    )
+    payload = {"fishId": "golden_carp", "quantity": "2"}
+    saved = {"fish_id": "golden_carp", "quantity": 2}
+
+    def commit(key, previous):
+        work = OperationContext.for_request(USER, Operation.FISHING, key, RequestId())
+        expect_result(stub, work)
+        expect_get(
+            stub,
+            "USER#person",
+            "META",
+            (
+                {"balance": 50}
+                if previous is None
+                else {
+                    "balance": 50,
+                    "total_catches": 2,
+                    "total_rare_catches": 2,
+                    "discovered_species_count": 1,
+                }
+            ),
+        )
+        expect_get(
+            stub,
+            "USER#person",
+            "DEX#golden_carp",
+            (
+                None
+                if previous is None
+                else {
+                    "total_caught": 2,
+                    "first_caught_at_ms": 1000,
+                    "registered": False,
+                }
+            ),
+        )
+        counters = (
+            {"total_catches": 2, "total_rare_catches": 2}
+            if previous is not None
+            else {}
+        )
+        plan = builder.build_fishing_reward(
+            work,
+            FishingResult("golden_carp"),
+            quantity=2,
+            now_ms=1000,
+            counters=counters,
+            entry=previous,
+            rare=True,
+        )
+        ranking = [action["Put"]["Item"] for action in plan["TransactItems"][3:5]]
+        assert [item["leaderboard_score"]["N"] for item in ranking] == [
+            str(2 if previous is None else 4)
+        ] * 2
+        receipt = plan["TransactItems"][-1]["Put"]["Item"]
+        assert set(receipt) == {"PK", "SK", "request_hash", "result"}
+        assert receipt["result"] == encode_item({"result": saved})["result"]
+        stub.add_response(
+            "transact_write_items", {}, plan | {"ClientRequestToken": ANY}
+        )
+        event = {"body": "{}", "idempotencyKey": key}
+        result = fishing.lambda_handler(event, object(), runtime=runtime)
+        assert result["data"] == payload
+        return work, event, result
+
+    from fishing_game.model.game_records import DexEntry
+
+    work, event, first = commit("original", None)
+    expect_result(stub, work, saved)
+    replay = fishing.lambda_handler(event, object(), runtime=runtime)
+    assert replay["data"] == payload
+    assert replay["request_id"] != first["request_id"]
+    commit("new-action", DexEntry(2, 1000, False, None))

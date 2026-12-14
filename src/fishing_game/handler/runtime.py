@@ -17,8 +17,13 @@ from fishing_game.common.errors import (
     InternalProcessingError,
 )
 from fishing_game.common.structured_logging import Operation, OperationJsonFormatter
-from fishing_game.config.dynamodb import DynamoDBSettings, ranking_index_name
+from fishing_game.config.dynamodb import (
+    DynamoDBSettings,
+    leaderboard_index_name,
+    ranking_index_name,
+)
 from fishing_game.config.fishing import fishing_cooldown_ms
+from fishing_game.config.public_policy import PublicPolicySettings
 from fishing_game.handler.authentication import (
     AuthenticatedUser,
     AuthorizedMarketJob,
@@ -27,8 +32,8 @@ from fishing_game.handler.authentication import (
 )
 from fishing_game.handler.processing import (
     Response,
+    process_authenticated_request,
     process_market_request,
-    process_read_request,
     process_user_request,
 )
 from fishing_game.handler.request import UserRequest
@@ -41,11 +46,20 @@ from fishing_game.repository.dynamodb_executor import (
     transaction_client_config,
 )
 from fishing_game.repository.dynamodb_numbers import from_dynamodb_integer
-from fishing_game.repository.dynamodb_ranking import DynamoDBRankingReader
+from fishing_game.repository.dynamodb_profile import DynamoDBProfileWriter
+from fishing_game.repository.dynamodb_ranking import (
+    DynamoDBLeaderboardReader,
+    DynamoDBRankingReader,
+)
 from fishing_game.repository.dynamodb_reader import DynamoDBReader
 from fishing_game.repository.dynamodb_transactions import DynamoDBTransactions
-from fishing_game.service.dynamodb_game import DynamoDBGameService
+from fishing_game.service.dynamodb_game import (
+    DEFAULT_RARE_FISH_IDS,
+    DynamoDBGameService,
+)
 from fishing_game.service.fishing import FishingEngine
+from fishing_game.service.leaderboard import LeaderboardService
+from fishing_game.service.policy import PolicyService
 from fishing_game.service.profile import ProfileService
 from fishing_game.service.ranking import RankingService
 
@@ -80,6 +94,18 @@ def profile_service() -> ProfileService:
 
 
 @cache
+def policy_service() -> PolicyService:
+    settings, client = _dynamodb_connection()
+    return PolicyService(DynamoDBReader(settings, client))
+
+
+@cache
+def profile_writer() -> DynamoDBProfileWriter:
+    settings, client = _dynamodb_connection()
+    return DynamoDBProfileWriter(settings, client)
+
+
+@cache
 def ranking_service() -> RankingService:
     require_io_budget()
     try:
@@ -88,6 +114,24 @@ def ranking_service() -> RankingService:
         raise InternalProcessingError("Ranking index setting is unavailable") from None
     settings, client = _dynamodb_connection()
     return RankingService(DynamoDBRankingReader(settings, client, index))
+
+
+@cache
+def leaderboard_service() -> LeaderboardService:
+    try:
+        earnings_index = ranking_index_name()
+        shared_index = leaderboard_index_name()
+        if earnings_index == shared_index:
+            raise InputValidationError("Leaderboard indexes must be distinct")
+    except InputValidationError:
+        raise InternalProcessingError(
+            "Leaderboard index settings are unavailable"
+        ) from None
+    settings, client = _dynamodb_connection()
+    return LeaderboardService(
+        DynamoDBLeaderboardReader(settings, client, earnings_index, shared_index),
+        DynamoDBReader(settings, client),
+    )
 
 
 @cache
@@ -121,9 +165,28 @@ class ProfileRuntime:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class PolicyRuntime:
+    authenticate: UserAuthenticator
+    settings: Callable[[], PublicPolicySettings]
+    service: Callable[[], PolicyService] = policy_service
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProfileUpdateRuntime:
+    authenticate: UserAuthenticator
+    writer: Callable[[], DynamoDBProfileWriter] = profile_writer
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class RankingRuntime:
     authenticate: UserAuthenticator
     service: Callable[[], RankingService] = ranking_service
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LeaderboardRuntime:
+    authenticate: UserAuthenticator
+    service: Callable[[], LeaderboardService] = leaderboard_service
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -131,6 +194,12 @@ class FishingRuntime(UserRuntime):
     engine: FishingEngine
     reward_quantity: Callable[[FishingResult], int]
     cooldown_ms: int | Callable[[], int] = fishing_cooldown_ms
+    rare_fish_ids: frozenset[str] = DEFAULT_RARE_FISH_IDS
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DexRuntime(UserRuntime):
+    allowed_fish_ids: frozenset[str]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -248,13 +317,49 @@ def dispatch_market(
     return _response(outcome, retry_scope="same_market_cycle")
 
 
-def dispatch_read[R: (ProfileRuntime, RankingRuntime)](
+def dispatch_read[R: (ProfileRuntime, RankingRuntime, PolicyRuntime)](
     event: object,
     context: object,
     *,
     operation: Operation,
     runtime: R | None,
     execute: Callable[[R, AuthenticatedUser], dict],
+) -> dict:
+    def prepare() -> None:
+        if (
+            not isinstance(event, dict)
+            or event.keys() - {"requestContext", "body"}
+            or event.get("body") not in (None, "")
+        ):
+            raise InputValidationError("Expected a read request without a body")
+
+    return dispatch_authenticated(
+        event,
+        context,
+        operation=operation,
+        runtime=runtime,
+        prepare=prepare,
+        execute=lambda deps, user, _: execute(deps, user),
+    )
+
+
+def dispatch_authenticated[
+    R: (
+        ProfileRuntime,
+        RankingRuntime,
+        ProfileUpdateRuntime,
+        LeaderboardRuntime,
+        PolicyRuntime,
+    ),
+    T,
+](
+    event: object,
+    context: object,
+    *,
+    operation: Operation,
+    runtime: R | None,
+    prepare: Callable[[], T],
+    execute: Callable[[R, AuthenticatedUser, T], dict],
 ) -> dict:
     evidence = (
         {"requestContext": event.get("requestContext")}
@@ -265,17 +370,12 @@ def dispatch_read[R: (ProfileRuntime, RankingRuntime)](
     def run(user: AuthenticatedUser) -> dict:
         if runtime is None:
             raise AuthenticationError("Authentication adapter is required")
-        if (
-            not isinstance(event, dict)
-            or event.keys() - {"requestContext", "body"}
-            or event.get("body") not in (None, "")
-        ):
-            raise InputValidationError("Expected a read request without a body")
+        request = prepare()
         with invocation_budget(_remaining_time(context)):
             require_io_budget()
-            return execute(runtime, user)
+            return execute(runtime, user, request)
 
-    outcome = process_read_request(
+    outcome = process_authenticated_request(
         operation=operation,
         auth_context=InvocationEvidence(evidence, context),
         authenticate=runtime.authenticate if runtime is not None else _deny,

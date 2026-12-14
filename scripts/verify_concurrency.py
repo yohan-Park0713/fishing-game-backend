@@ -246,7 +246,7 @@ def main(argv=None):
             f"DRY RUN concurrency {catalog.run_id}: six scenarios with two workers each"
         )
         return
-    manifest = load_manifest(catalog)
+    manifest = load_manifest(catalog, require_current=True)
     client = connect(settings)
     require_owner(client, manifest)
     record(catalog, "concurrency", "started")

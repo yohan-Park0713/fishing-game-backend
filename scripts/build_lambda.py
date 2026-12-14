@@ -24,7 +24,18 @@ MODULES = {
     "six": "six",
     "urllib3": "urllib3",
 }
-HANDLERS = ("fishing", "sell", "upgrade", "market_price", "profile", "ranking")
+HANDLERS = (
+    "fishing",
+    "sell",
+    "upgrade",
+    "market_price",
+    "profile",
+    "ranking",
+    "profile_update",
+    "dex_register",
+    "rankings",
+    "policy",
+)
 MAX_UNPACKED_BYTES = 250 * 1024 * 1024
 _DEV_DIRS = {"tests", "scripts", "docs", "__pycache__", "dist", "build", "venv"}
 _LOCK_PATTERN = re.compile(r"([a-z0-9-]+)==([a-z0-9.]+) --hash=sha256:([0-9a-f]{64})")

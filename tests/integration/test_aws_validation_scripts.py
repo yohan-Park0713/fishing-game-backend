@@ -253,3 +253,41 @@ def test_sdk_errors_are_sanitized_and_distinguished(code, message):
     actual = shared.safe_failure(error)
     assert message in actual
     assert "do-not-print" not in actual
+
+
+def test_legacy_manifest_cleanup_keeps_original_scope(manifest, monkeypatch, tmp_path):
+    monkeypatch.setattr(shared, "RECORDS", tmp_path)
+    legacy = shared.Manifest(manifest.catalog, manifest.owner, version=1)
+    import json
+
+    shared.manifest_path(manifest.catalog.run_id).write_text(
+        json.dumps(legacy.payload()), encoding="utf-8"
+    )
+    loaded = shared.load_manifest(manifest.catalog)
+    cleanup = cleanup_test_data.cleanup_request(loaded)
+    assert [
+        decode_item(action["Delete"]["Key"]) for action in cleanup["TransactItems"]
+    ] == legacy.keys()
+    assert not any(key["SK"].startswith("DEX#") for key in legacy.keys())
+    assert sum(key["SK"].startswith("DEX#") for key in manifest.keys()) == 2
+    with pytest.raises(shared.ValidationFailure, match="new run ID"):
+        shared.load_manifest(manifest.catalog, require_current=True)
+
+
+def test_v2_manifest_cannot_authorize_writes_that_generate_ranking_items(
+    manifest, monkeypatch, tmp_path
+):
+    import json
+
+    monkeypatch.setattr(shared, "RECORDS", tmp_path)
+    legacy = shared.Manifest(manifest.catalog, manifest.owner, version=2)
+    shared.manifest_path(manifest.catalog.run_id).write_text(
+        json.dumps(legacy.payload()), encoding="utf-8"
+    )
+    assert shared.load_manifest(manifest.catalog).keys() == legacy.keys()
+    new_keys = {key["SK"] for key in manifest.keys()} - {
+        key["SK"] for key in legacy.keys()
+    }
+    assert new_keys == {"RANK#catches"}
+    with pytest.raises(shared.ValidationFailure, match="new run ID"):
+        shared.load_manifest(manifest.catalog, require_current=True)

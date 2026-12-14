@@ -4,7 +4,7 @@ import botocore.session
 import pytest
 from botocore.validate import validate_parameters
 
-from fishing_game.common.errors import InputValidationError
+from fishing_game.common.errors import DataConflictError, InputValidationError
 from fishing_game.common.structured_logging import Operation
 from fishing_game.common.validation import MAX_STORAGE_INTEGER
 from fishing_game.config.dynamodb import DynamoDBSettings
@@ -44,10 +44,10 @@ def unpack(request):
         key = decode_item(item["Item"] if kind == "Put" else item["Key"])
         keys.append((key["PK"], key["SK"]))
         expressions = (
-            item["ConditionExpression"] + " " + item.get("UpdateExpression", "")
+            item.get("ConditionExpression", "") + " " + item.get("UpdateExpression", "")
         )
         assert set(re.findall(r"#\w+", expressions)) == set(
-            item["ExpressionAttributeNames"]
+            item.get("ExpressionAttributeNames", {})
         )
         assert set(re.findall(r":\w+", expressions)) == set(
             item.get("ExpressionAttributeValues", {})
@@ -59,15 +59,19 @@ def unpack(request):
 def test_fishing_reward_verifies_user_and_updates_inventory_once(builder):
     work = context(Operation.FISHING)
     items, keys = unpack(
-        builder.build_fishing_reward(work, FishingResult("f#1"), quantity=3)
+        builder.build_fishing_reward(
+            work, FishingResult("f#1"), quantity=3, now_ms=1000, counters={}, entry=None
+        )
     )
     assert keys == [
         ("USER#fisher", "META"),
         ("USER#fisher", "FISH#f%231"),
+        ("USER#fisher", "DEX#f%231"),
+        ("USER#fisher", "RANK#catches"),
         ("USER#fisher", "IDEM#fishing#key"),
     ]
-    assert [kind for kind, _ in items] == ["ConditionCheck", "Update", "Put"]
-    assert items[0][1]["ConditionExpression"] == "attribute_exists(#pk)"
+    assert [kind for kind, _ in items] == ["Update", "Update", "Update", "Put", "Put"]
+    assert items[0][1]["ConditionExpression"].startswith("attribute_exists(#pk) AND ")
     inventory = items[1][1]
     assert "#qty <= :limit" in inventory["ConditionExpression"]
     assert (
@@ -77,11 +81,12 @@ def test_fishing_reward_verifies_user_and_updates_inventory_once(builder):
         decode_item(inventory["ExpressionAttributeValues"])[":limit"]
         == MAX_STORAGE_INTEGER - 3
     )
-    result = decode_item(items[2][1]["Item"])
+    assert decode_item(items[3][1]["Item"])["leaderboard_score"] == 3
+    result = decode_item(items[-1][1]["Item"])
     assert result["request_hash"] == work.request_hash
     assert result["result"] == {"fish_id": "f#1", "quantity": 3}
     assert "request_id" not in result
-    assert items[2][1]["ConditionExpression"] == "attribute_not_exists(#pk)"
+    assert items[-1][1]["ConditionExpression"] == "attribute_not_exists(#pk)"
 
 
 def test_sale_conditions_keep_existing_quote_and_tally_supply_atomically(builder):
@@ -106,7 +111,7 @@ def test_sale_conditions_keep_existing_quote_and_tally_supply_atomically(builder
     wallet = items[2][1]
     assert wallet["UpdateExpression"] == (
         "SET #balance = #balance + :credit, "
-        "#revenue = if_not_exists(#revenue, :zero) + :credit, #ranking = :ranking"
+        "#revenue = if_not_exists(#revenue, :zero) + :credit, #ranking = :ranking, #counter0 = :new0"
     )
     assert "attribute_not_exists(#revenue)" in wallet["ConditionExpression"]
     assert "#revenue <= :limit" in wallet["ConditionExpression"]
@@ -159,6 +164,7 @@ def test_upgrade_debits_existing_balance_and_checks_current_policy(
         ("USER#fisher", "META"),
         ("USER#fisher", "UPG#rod"),
         ("POLICY#rod", "UPG#0"),
+        ("USER#fisher", "RANK#rod"),
         ("USER#fisher", "IDEM#upgrade#key"),
     ]
     assert "#balance >= :cost" in items[0][1]["ConditionExpression"]
@@ -168,6 +174,7 @@ def test_upgrade_debits_existing_balance_and_checks_current_policy(
         == "attribute_exists(#pk) AND #state = :previous"
     )
     assert items[1][1]["UpdateExpression"] == "SET #state = :next"
+    assert decode_item(items[3][1]["Item"])["leaderboard_score"] == 2
     condition = items[2][1]["ConditionExpression"]
     assert "#next = :next AND #cost = :cost" in condition
     assert ("#policyVersion = :policyVersion" in condition) == (
@@ -219,5 +226,58 @@ def test_duplicate_transaction_item_is_rejected_before_dispatch(builder, monkeyp
     )
     with pytest.raises(InputValidationError, match="same item"):
         builder.build_fishing_reward(
-            context(Operation.FISHING), FishingResult("fish"), quantity=1
+            context(Operation.FISHING),
+            FishingResult("fish"),
+            quantity=1,
+            now_ms=1000,
+            counters={},
+            entry=None,
         )
+
+
+def test_fishing_rejects_cumulative_counter_overflow(builder):
+    with pytest.raises(DataConflictError, match="counter"):
+        builder.build_fishing_reward(
+            context(Operation.FISHING),
+            FishingResult("fish"),
+            quantity=2,
+            now_ms=1000,
+            counters={"total_catches": MAX_STORAGE_INTEGER - 1},
+            entry=None,
+        )
+
+
+def test_sale_rejects_sold_quantity_counter_overflow(builder):
+    work = context(Operation.SELL, fish_id="fish", quantity=2)
+    sale = SaleResult(SaleRequest(work.user_id, "fish", 2), 1)
+    with pytest.raises(DataConflictError, match="counter"):
+        builder.build_sale(
+            work,
+            sale,
+            cycle_id=2,
+            previous_revenue=1,
+            previous_sold=MAX_STORAGE_INTEGER - 1,
+        )
+
+
+@pytest.mark.parametrize(
+    ("target", "next_state", "kind"),
+    [
+        ("rod", 9, "Put"),
+        ("rod", 0, "Delete"),
+        ("reel", 9, None),
+    ],
+)
+def test_upgrade_projects_absolute_rod_level_only(builder, target, next_state, kind):
+    work = context(Operation.UPGRADE, target_id=target)
+    upgrade = UpgradeResult(
+        UpgradeRequest(work.user_id, target), 5, UpgradeTransition(next_state, 9)
+    )
+    items, keys = unpack(builder.build_upgrade(work, upgrade))
+    if kind is None:
+        assert ("USER#fisher", "RANK#rod") not in keys
+    else:
+        action, payload = items[keys.index(("USER#fisher", "RANK#rod"))]
+        assert action == kind
+        if action == "Put":
+            assert decode_item(payload["Item"])["leaderboard_score"] == 9

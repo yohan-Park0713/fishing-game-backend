@@ -191,3 +191,90 @@ Step 9.6에서 잔액과 인벤토리 조회를 낚싯대 상태와 함께 프�
 | 500 | `internal_error` | 공개 추적 ID로 확인. 저장 데이터·내부 오류는 응답에서 제외 |
 
 API Gateway가 먼저 인증을 거부하면 플랫폼 응답이 반환될 수 있으므로 A는 JSON 봉투가 없는 인증 실패도 처리해야 합니다. [C 구성 예시](lambda-integration.md#step-12-c-배포-인계)
+
+## Step 13.2 외형 조회와 저장
+
+기존 인증 GET `/me` 응답의 `balance`, `inventory`, `upgrades`를 유지하면서 `look`을 10진 문자열로 추가합니다. 외형 속성이 없는 기존 사용자는 잠정 기본값 `"0"`입니다. META 미존재는 `resource_not_found`, 손상된 저장 외형은 `internal_error`입니다.
+
+잠정 쓰기 계약은 `PUT /me/profile`입니다. 검증된 JWT 사용자에게만 허용하며 요청 본문은 `{"look":3}`, 성공 데이터는 `{"look":"3"}`입니다. 허용 범위는 JSON 정수 0~7입니다. 문자열, 실수, 불리언, null, 누락·중복·추가 필드와 클라이언트의 사용자 ID를 거부합니다. 공통 응답 봉투와 추적 ID를 사용합니다.
+
+`Idempotency-Key`는 생략할 수 있습니다. 제공한 키는 기존 형식으로 검사하지만 게임 거래 영수증을 저장하거나 이전 결과를 복원하는 용도로 사용하지 않습니다. 동일한 값을 다시 적용하면 외형은 같은 값이 됩니다. 여러 값이 경합하면 마지막으로 성공한 쓰기가 남습니다. 일시 오류는 `temporarily_unavailable`, 인증 실패는 `authentication_required`, 입력 오류는 `invalid_input`입니다. 형식과 기본값은 A·C 연동 전 잠정 계약입니다.
+
+## Step 13.3 프로필 및 도감 계약
+
+GET /me는 기존 `balance`, `inventory`, `upgrades`, `look`에 다음 필드를 추가한다.
+
+```json
+{
+  "stats": {
+    "totalCatches": "5",
+    "totalRareCatches": "1",
+    "totalSalesRevenue": "30",
+    "totalSoldQuantity": "3",
+    "discoveredSpeciesCount": "2",
+    "registeredSpeciesCount": "1"
+  },
+  "dex": {
+    "crucian_carp": {
+      "totalCaught": "4",
+      "firstCaughtAtMs": "1797249600000",
+      "registered": true,
+      "registeredAtMs": "1797249700000"
+    }
+  }
+}
+```
+
+수량, 금액 및 Unix 밀리초는 10진 문자열이다. 미등록 어종의 `registeredAtMs`는 `null`이고 기록이 없으면 `dex`는 `{}`다. 누락된 누적 필드는 0으로 읽으며 손상된 필드는 내부 오류로 처리한다. 여러 강한 읽기의 결과가 같은 시점의 스냅샷을 보장하지는 않는다.
+
+POST /dex/register에는 기존 JWT 인증과 `Idempotency-Key` 헤더를 사용한다. 요청은 `{"fishId":"crucian_carp"}`, 성공 봉투의 `data`는 `{"fishId":"crucian_carp","registered":true}`다. 미발견 어종은 `resource_not_found`, 서버 카탈로그 밖 ID는 `invalid_input`이다. 이미 등록된 어종은 새 키의 영수증만 저장하고 완료 상태를 반환한다. 같은 키와 다른 어종은 `data_conflict`다. 커밋 결과가 불확실하면 같은 키로 재시도한다. 등록 조건은 서버에 저장된 획득 기록과 어종 카탈로그다. NPC 근접 여부는 검증 범위 밖이다.
+
+## Step 13.4 공개 랭킹
+
+`GET /rankings/{kind}?page=0&size=7`은 JWT 인증을 요구한다. `kind`는 `catches`(획득 수량), `rare`(희귀어 획득 수량), `earnings`(누적 판매 수익), `rod`(현재 낚싯대 단계), `dex`(등록한 고유 어종 수) 중 하나다. `page`는 0부터 시작하며 기본값은 0이다. `size`는 1–20이며 기본값은 7이다. 쿼리의 숫자는 ASCII 10진수로 보내고 다자리 값에 앞자리 0을 붙이지 않는다. 중복 키, 알 수 없는 키, 본문은 거부한다. 상위 100개 범위를 벗어난 페이지도 성공 봉투를 반환하며 `entries`는 빈 배열이다.
+
+```json
+{
+  "request_id": "<trace-id>",
+  "ok": true,
+  "data": {
+    "kind": "catches",
+    "entries": [
+      {"rank": "1", "name": "Player01", "look": "3", "value": "150", "me": true}
+    ],
+    "total": "1",
+    "page": "0",
+    "size": "7",
+    "me": {"rank": "1", "value": "151"}
+  },
+  "error_code": null
+}
+```
+
+숫자는 10진 문자열이다. 항목의 `me`는 boolean이며 본인 순위가 조회 범위 밖에 있으면 `data.me.rank`는 `null`이다. `data.me.value`는 본인의 원본 점수이며 GSI의 공개 점수보다 먼저 갱신될 수 있다. `total`은 상위 100개로 제한된 GSI 항목 수다. 삭제된 사용자 META의 잔존 GSI 항목은 화면에서 생략하므로 `entries`가 요청 크기보다 작거나 순위에 빈자리가 생길 수 있다. 동점은 competition ranking(1, 2, 2, 4)이며 페이지를 자르기 전에 계산한다. 서로 다른 요청 사이에 순서나 페이지가 바뀔 수 있다. 기존 `GET /ranking` 응답 봉투는 유지한다.
+
+## Step 13.5 게임 정책과 catch 이벤트
+
+`GET /policy`는 JWT 인증을 요구하며 본문, 쿼리 및 업무용 `Idempotency-Key` 없이 호출한다. 기존 성공 봉투의 `data` 예시는 다음과 같다. 수치는 형식 예시이며 실제 응답은 런타임 정책과 테이블에서 읽는다.
+
+```json
+{
+  "upgrades": {
+    "rod": [
+      {"previousState":"0","nextState":"1","cost":"50","policyVersion":"draft-1"}
+    ]
+  },
+  "market": {
+    "cycleSeconds":"60",
+    "supplySensitivity":"0.005",
+    "recoveryRate":"0.1",
+    "minPriceMultiplier":"0.5",
+    "maxPriceMultiplier":"2"
+  },
+  "initialBalance":"50"
+}
+```
+
+JSON 숫자 대신 10진 문자열을 사용한다. `supplySensitivity`는 기준가에 곱하는 비율이다. `policyVersion`은 강화 항목별 저장 버전이며 시장 버전과 통합하지 않는다. `initialBalance`는 신규 사용자 초기화의 설정값이다. 현재 사용자 잔액은 GET /me에서 읽는다. 조회한 비용은 표시용이며 POST /upgrade가 실제 실행 시 단계·비용·잔액을 검증한다. 구성이나 테이블 정책의 누락·손상은 `internal_error`, 처리량 제한과 실행 시간 예산 부족은 `temporarily_unavailable`로 응답한다.
+
+C의 이벤트 형식은 `{"type":"catch","id":"<public-player-id>","fishId":"crucian_carp","eventId":"<stable-id>"}` 및 `{"type":"rare_catch","name":"Player01","fishId":"golden_carp","eventId":"<stable-id>"}`다. 같은 낚시 업무 키로 다시 성공 결과를 읽으면 기존 규칙에서 같은 이벤트 ID를 얻는다. 두 이벤트 종류는 각각 표시할 수 있도록 `(type, eventId)`로 중복을 제거한다. HTTP `request_id`는 호출별 추적용이다. 이벤트 전달 횟수와 순서는 보장하지 않는다.

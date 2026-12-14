@@ -184,7 +184,7 @@ def main(argv=None):
     if not allow_change(args, "apply", catalog):
         print(f"DRY RUN verify {catalog.run_id}: fishing, sale, upgrade, market")
         return
-    manifest = load_manifest(catalog)
+    manifest = load_manifest(catalog, require_current=True)
     client = connect(settings)
     require_owner(client, manifest)
     record(catalog, "verify", "started")

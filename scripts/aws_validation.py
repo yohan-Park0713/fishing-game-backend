@@ -22,13 +22,16 @@ from botocore.exceptions import (
 from fishing_game.common.errors import DomainError
 from fishing_game.config.dynamodb import DynamoDBSettings
 from fishing_game.model.identifiers import UserId
+from fishing_game.model.leaderboard import RankingKind
 from fishing_game.repository.dynamodb_executor import (
     DynamoDBExecutor,
     transaction_client_config,
 )
 from fishing_game.repository.dynamodb_keys import (
+    dex_key,
     idempotency_key,
     inventory_key,
+    leaderboard_key,
     policy_key,
     quote_key,
     supply_key,
@@ -232,8 +235,8 @@ class Catalog:
             ),
         ]
 
-    def dynamic_keys(self) -> list[dict]:
-        return [
+    def dynamic_keys(self, *, version: int = 3) -> list[dict]:
+        keys = [
             inventory_key(self.user("fish"), self.name("trout")),
             supply_key(self.name("carp"), 1),
             *(
@@ -243,11 +246,25 @@ class Catalog:
             ),
         ]
 
-    def keys(self) -> list[dict]:
+        if version >= 2:
+            keys.extend(
+                (
+                    dex_key(self.user("main"), self.name("salmon")),
+                    dex_key(self.user("fish"), self.name("trout")),
+                )
+            )
+        if version >= 3:
+            keys.extend(
+                leaderboard_key(self.user(name), RankingKind.CATCHES)
+                for name in ("main", "fish")
+            )
+        return keys
+
+    def keys(self, *, version: int = 3) -> list[dict]:
         keys = [
             self.marker(),
             *(item_key(item) for item in self.seed_items()),
-            *self.dynamic_keys(),
+            *self.dynamic_keys(version=version),
         ]
         if (
             not keys
@@ -266,18 +283,24 @@ def item_key(item: dict) -> dict:
 class Manifest:
     catalog: Catalog
     owner: str
+    version: int = 3
 
     def __post_init__(self):
         hex_id(self.owner)
+        if type(self.version) is not int or self.version not in {1, 2, 3}:
+            raise ValidationFailure("Unknown manifest version")
+
+    def keys(self) -> list[dict]:
+        return self.catalog.keys(version=self.version)
 
     def payload(self) -> dict:
         return {
-            "version": 1,
+            "version": self.version,
             "run_id": self.catalog.run_id,
             "table": TABLE,
             "region": REGION,
             "owner": self.owner,
-            "keys": self.catalog.keys(),
+            "keys": self.keys(),
         }
 
 
@@ -285,7 +308,7 @@ def manifest_path(run_id: str) -> Path:
     return RECORDS / f"{hex_id(run_id)}.json"
 
 
-def load_manifest(catalog: Catalog) -> Manifest:
+def load_manifest(catalog: Catalog, *, require_current: bool = False) -> Manifest:
     try:
         with manifest_path(catalog.run_id).open(encoding="utf-8") as source:
             data = json.load(source)
@@ -293,10 +316,14 @@ def load_manifest(catalog: Catalog) -> Manifest:
         raise ValidationFailure("Missing or unreadable run manifest") from None
     if not isinstance(data, dict):
         raise ValidationFailure("Invalid run manifest")
-    manifest = Manifest(catalog, data.get("owner"))
+    manifest = Manifest(catalog, data.get("owner"), data.get("version"))
     if data != manifest.payload():
         raise ValidationFailure(
             "Manifest destination or exact key list differs from the catalog"
+        )
+    if require_current and manifest.version != 3:
+        raise ValidationFailure(
+            "Use a new run ID for validation that writes leaderboard and DEX records"
         )
     return manifest
 
@@ -309,7 +336,7 @@ def create_or_load_manifest(catalog: Catalog) -> Manifest:
             json.dump(manifest.payload(), target, indent=2)
             target.write("\n")
     except FileExistsError:
-        return load_manifest(catalog)
+        return load_manifest(catalog, require_current=True)
     return manifest
 
 

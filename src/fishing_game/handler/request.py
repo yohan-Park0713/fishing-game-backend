@@ -6,7 +6,11 @@ from dataclasses import dataclass
 
 from fishing_game.common.errors import InputValidationError
 from fishing_game.common.structured_logging import Operation
-from fishing_game.common.validation import require_finite_number, require_type
+from fishing_game.common.validation import (
+    require_finite_number,
+    require_identifier,
+    require_type,
+)
 from fishing_game.handler.authentication import AuthenticatedUser
 from fishing_game.model.sale import SaleRequest
 from fishing_game.model.upgrade import UpgradeRequest
@@ -18,6 +22,7 @@ MAX_IDEMPOTENCY_KEY_LENGTH = 128
 _FIELDS = {
     Operation.FISHING: frozenset(),
     Operation.SELL: frozenset({"fishId", "quantity"}),
+    Operation.DEX_REGISTER: frozenset({"fishId"}),
     Operation.UPGRADE: frozenset({"targetId"}),
 }
 
@@ -100,7 +105,7 @@ def validate_idempotency_key(value: object) -> str:
 class UserRequest:
     user: AuthenticatedUser
     idempotency_key: str
-    command: SaleRequest | UpgradeRequest | None
+    command: SaleRequest | UpgradeRequest | str | None
 
 
 def prepare_user_request(
@@ -114,7 +119,7 @@ def prepare_user_request(
     if document.keys() != fields:
         raise InputValidationError("Invalid request fields")
     key = validate_idempotency_key(idempotency_key)
-    command: SaleRequest | UpgradeRequest | None = None
+    command: SaleRequest | UpgradeRequest | str | None = None
     if operation is Operation.SELL:
         command = SaleRequest(
             user.user_id,
@@ -123,4 +128,6 @@ def prepare_user_request(
         )
     elif operation is Operation.UPGRADE:
         command = UpgradeRequest(user.user_id, require_type(document["targetId"], str))
+    elif operation is Operation.DEX_REGISTER:
+        command = require_identifier(document["fishId"])
     return UserRequest(user, key, command)

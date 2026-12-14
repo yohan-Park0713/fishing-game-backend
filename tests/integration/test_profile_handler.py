@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 from unittest.mock import Mock
 
 import boto3
@@ -11,9 +12,11 @@ from botocore.stub import Stubber
 from fishing_game.config.dynamodb import DynamoDBSettings
 from fishing_game.handler.authentication import AuthenticatedUser
 from fishing_game.handler.profile import lambda_handler
-from fishing_game.handler.runtime import ProfileRuntime
+from fishing_game.handler.profile_update import lambda_handler as update_handler
+from fishing_game.handler.runtime import ProfileRuntime, ProfileUpdateRuntime
 from fishing_game.model.identifiers import UserId
 from fishing_game.repository.dynamodb_mapping import encode_item
+from fishing_game.repository.dynamodb_profile import DynamoDBProfileWriter
 from fishing_game.repository.dynamodb_reader import DynamoDBReader
 from fishing_game.service.profile import ProfileService
 
@@ -53,13 +56,26 @@ def expect_get(stub, sk, item=None):
     )
 
 
-def expect_inventory(stub, items, *, cursor=None, next_cursor=None):
+ZERO_STATS = dict.fromkeys(
+    (
+        "totalCatches",
+        "totalRareCatches",
+        "totalSalesRevenue",
+        "totalSoldQuantity",
+        "discoveredSpeciesCount",
+        "registeredSpeciesCount",
+    ),
+    "0",
+)
+
+
+def expect_inventory(stub, items, *, cursor=None, next_cursor=None, prefix="FISH#"):
     params = {
         "TableName": TABLE,
         "ConsistentRead": True,
         "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
         "ExpressionAttributeNames": {"#pk": "PK", "#sk": "SK"},
-        "ExpressionAttributeValues": encode_item({":pk": PK, ":prefix": "FISH#"}),
+        "ExpressionAttributeValues": encode_item({":pk": PK, ":prefix": prefix}),
     }
     response = {"Items": [encode_item(item) for item in items]}
     if cursor is not None:
@@ -94,6 +110,7 @@ def test_profile_reads_all_pages_and_renders_exact_decimal_strings(
         inventory = {"trout": str(balance), "tuna": "2"}
     else:
         expect_inventory(stub, [])
+    expect_inventory(stub, [], prefix="DEX#")
     response = lambda_handler(EVENT, None, runtime=runtime)
     assert response == {
         "request_id": response["request_id"],
@@ -102,10 +119,29 @@ def test_profile_reads_all_pages_and_renders_exact_decimal_strings(
             "balance": str(balance),
             "inventory": inventory,
             "upgrades": {"rod": "0"},
+            "look": "0",
+            "stats": ZERO_STATS,
+            "dex": {},
         },
         "error_code": None,
     }
     assert json.loads(json.dumps(response, allow_nan=False)) == response
+
+
+def test_appearance_is_read_in_the_existing_meta_lookup(profile_endpoint):
+    stub, runtime, _ = profile_endpoint
+    expect_get(stub, "META", {"balance": 50, "look": 7})
+    expect_get(stub, "UPG#rod", {"state": 1})
+    expect_inventory(stub, [])
+    expect_inventory(stub, [], prefix="DEX#")
+    assert lambda_handler(EVENT, None, runtime=runtime)["data"] == {
+        "balance": "50",
+        "inventory": {},
+        "upgrades": {"rod": "1"},
+        "look": "7",
+        "stats": ZERO_STATS,
+        "dex": {},
+    }
 
 
 @pytest.mark.parametrize(
@@ -126,6 +162,150 @@ def test_missing_or_corrupt_profile(profile_endpoint, meta, rod, code):
     assert response["error_code"] == code
     assert response["data"] is None
     assert "private-marker" not in json.dumps(response)
+
+
+@pytest.mark.parametrize("look", [-1, 8, "3", True, None, Decimal("3.5")])
+def test_corrupt_stored_appearance_is_not_defaulted(profile_endpoint, look):
+    stub, runtime, _ = profile_endpoint
+    expect_get(stub, "META", {"balance": 50, "look": look})
+    assert (
+        lambda_handler(EVENT, None, runtime=runtime)["error_code"] == "internal_error"
+    )
+
+
+def appearance_update(stub, runtime):
+    writer = DynamoDBProfileWriter(DynamoDBSettings(TABLE, "us-east-1"), stub.client)
+    return ProfileUpdateRuntime(
+        authenticate=runtime.authenticate, writer=Mock(return_value=writer)
+    )
+
+
+def update_params(look):
+    return {
+        "TableName": TABLE,
+        "Key": encode_item({"PK": PK, "SK": "META"}),
+        "ConditionExpression": "attribute_exists(#pk)",
+        "UpdateExpression": "SET #look = :look",
+        "ExpressionAttributeNames": {"#pk": "PK", "#look": "look"},
+        "ExpressionAttributeValues": encode_item({":look": look}),
+    }
+
+
+@pytest.mark.parametrize("look", range(8))
+def test_appearance_updates_only_authenticated_users_look(profile_endpoint, look):
+    stub, runtime, _ = profile_endpoint
+    update_runtime = appearance_update(stub, runtime)
+    event = EVENT | {"body": json.dumps({"look": look})}
+    stub.add_response("update_item", {}, update_params(look))
+    assert update_handler(event, None, runtime=update_runtime)["data"] == {
+        "look": str(look)
+    }
+
+
+def test_repeated_set_accepts_compatibility_header_without_a_receipt(profile_endpoint):
+    stub, runtime, _ = profile_endpoint
+    update_runtime = appearance_update(stub, runtime)
+    event = EVENT | {"body": '{"look":3}', "idempotencyKey": "opaque-key"}
+    for _ in range(2):
+        stub.add_response("update_item", {}, update_params(3))
+        assert update_handler(event, None, runtime=update_runtime)["data"] == {
+            "look": "3"
+        }
+    assert runtime.authenticate.call_args.args[0].event == {"requestContext": {}}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"look":-1}',
+        '{"look":8}',
+        '{"look":2.5}',
+        '{"look":3.0}',
+        '{"look":"3"}',
+        '{"look":true}',
+        '{"look":null}',
+        "{}",
+        '{"look":1,"look":2}',
+        '{"look":3,"nickname":"name"}',
+        '{"look":3,"userId":"other"}',
+    ],
+)
+def test_appearance_rejects_invalid_json_fields_without_calling_storage(
+    profile_endpoint, body
+):
+    stub, runtime, _ = profile_endpoint
+    update_runtime = appearance_update(stub, runtime)
+    assert (
+        update_handler(EVENT | {"body": body}, None, runtime=update_runtime)[
+            "error_code"
+        ]
+        == "invalid_input"
+    )
+    update_runtime.writer.assert_not_called()
+
+
+@pytest.mark.parametrize("fields", [{"userId": "other"}, {"idempotencyKey": "bad key"}])
+def test_appearance_rejects_unsafe_envelope_fields(profile_endpoint, fields):
+    stub, runtime, _ = profile_endpoint
+    update_runtime = appearance_update(stub, runtime)
+    response = update_handler(
+        EVENT | {"body": '{"look":3}'} | fields, None, runtime=update_runtime
+    )
+    assert response["error_code"] == "invalid_input"
+    update_runtime.writer.assert_not_called()
+
+
+def test_appearance_fails_closed_before_constructing_writer(profile_endpoint):
+    stub, runtime, _ = profile_endpoint
+    update_runtime = appearance_update(stub, runtime)
+    runtime.authenticate.return_value = None
+    event = EVENT | {"body": '{"look":3}'}
+    assert (
+        update_handler(event, None, runtime=update_runtime)["error_code"]
+        == "authentication_required"
+    )
+    assert update_handler(event, None)["error_code"] == "authentication_required"
+    update_runtime.writer.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("sdk_code", "status", "error"),
+    [
+        ("ConditionalCheckFailedException", 400, "resource_not_found"),
+        ("ThrottlingException", 400, "temporarily_unavailable"),
+        ("UnknownServerError", 503, "temporarily_unavailable"),
+        ("AccessDeniedException", 403, "internal_error"),
+    ],
+)
+def test_appearance_maps_failed_update_without_a_retry(
+    profile_endpoint, sdk_code, status, error
+):
+    stub, runtime, _ = profile_endpoint
+    update_runtime = appearance_update(stub, runtime)
+    stub.add_client_error(
+        "update_item",
+        sdk_code,
+        "private-marker",
+        status,
+        expected_params=update_params(3),
+    )
+    response = update_handler(
+        EVENT | {"body": '{"look":3}'}, None, runtime=update_runtime
+    )
+    assert response["error_code"] == error
+    assert "retry" not in response and "private-marker" not in json.dumps(response)
+
+
+def test_appearance_respects_lambda_budget(profile_endpoint):
+    stub, runtime, _ = profile_endpoint
+    update_runtime = appearance_update(stub, runtime)
+    context = Mock()
+    context.get_remaining_time_in_millis.return_value = 1000
+    response = update_handler(
+        EVENT | {"body": '{"look":3}'}, context, runtime=update_runtime
+    )
+    assert response["error_code"] == "temporarily_unavailable"
+    update_runtime.writer.assert_not_called()
 
 
 def test_rejects_inventory_from_another_partition(profile_endpoint):
@@ -191,3 +371,67 @@ def test_budget_exhaustion_stops_later_inventory_pages(profile_endpoint):
     assert response["error_code"] == "temporarily_unavailable"
     assert response["data"] is None
     assert "retry" not in response
+
+
+def test_profile_reads_paginated_dex_and_stats_without_writes(profile_endpoint):
+    stub, runtime, _ = profile_endpoint
+    expect_get(
+        stub,
+        "META",
+        {
+            "balance": 50,
+            "total_catches": 4,
+            "total_rare_catches": 1,
+            "total_sales_revenue": 25,
+            "total_sold_quantity": 2,
+            "discovered_species_count": 2,
+            "registered_species_count": 1,
+        },
+    )
+    expect_get(stub, "UPG#rod", {"state": 2})
+    expect_inventory(stub, [])
+    cursor = {"PK": PK, "SK": "DEX#carp"}
+    expect_inventory(
+        stub,
+        [cursor | {"total_caught": 3, "first_caught_at_ms": 500, "registered": False}],
+        next_cursor=cursor,
+        prefix="DEX#",
+    )
+    expect_inventory(
+        stub,
+        [
+            {
+                "PK": PK,
+                "SK": "DEX#koi",
+                "total_caught": 1,
+                "first_caught_at_ms": 501,
+                "registered": True,
+                "registered_at_ms": 503,
+            }
+        ],
+        cursor=cursor,
+        prefix="DEX#",
+    )
+    data = lambda_handler(EVENT, None, runtime=runtime)["data"]
+    assert data["stats"] == {
+        "totalCatches": "4",
+        "totalRareCatches": "1",
+        "totalSalesRevenue": "25",
+        "totalSoldQuantity": "2",
+        "discoveredSpeciesCount": "2",
+        "registeredSpeciesCount": "1",
+    }
+    assert data["dex"] == {
+        "carp": {
+            "totalCaught": "3",
+            "firstCaughtAtMs": "500",
+            "registered": False,
+            "registeredAtMs": None,
+        },
+        "koi": {
+            "totalCaught": "1",
+            "firstCaughtAtMs": "501",
+            "registered": True,
+            "registeredAtMs": "503",
+        },
+    }

@@ -161,3 +161,28 @@ Python 3.13.2 프로젝트 가상환경의 pip를 24.3.1에서 26.2로 갱신했
 ## Step 12 최종 Lambda 패키징 및 팀 인계
 
 공통 ZIP은 [dist/fishing-game-lambda.zip](dist/fishing-game-lambda.zip)입니다. 낚시·판매·강화·시세·프로필·랭킹 진입점 6개를 포함합니다. C가 기존 인증·실시간·배포 코드와 조립하고, A가 프로필·랭킹과 재시도 처리를 연결합니다. GitHub에는 소스와 문서를 공유하고, Git에서 제외된 ZIP은 해시와 함께 별도로 전달합니다. [산출물 검증](docs/final-validation.md#step-12-패키지-검증) · [C 구성 예시](docs/lambda-integration.md#step-12-c-배포-인계) · [A 연결 순서](docs/client-integration.md#step-12-a-연결-순서) · [공동 검증](docs/team-integration-checklist.md#step-12-배포-후-공동-검증)
+
+## Step 13.2 사용자 외형
+
+기존 `GET /me`는 잔액, 가방, 낚싯대 상태와 함께 외형 `look`을 반환합니다. 외형 저장용 신규 Lambda 진입점은 `fishing_game.handler.profile_update.lambda_handler`입니다. 인증된 사용자의 META 외형 속성만 변경하며 신규 테이블이나 인덱스는 필요하지 않습니다. [잠정 외부 계약](docs/api-contract.md#step-132-외형-조회와-저장) · [C 연동](docs/lambda-integration.md#step-132-외형-저장-연동)
+
+## Step 13.3 누적 기록과 서버 도감
+
+낚시 보상, 누적 획득·희귀 획득 수량, 도감 발견, 쿨다운과 영수증을 같은 트랜잭션에 기록합니다. 판매는 기존 수익과 누적 판매 수량을 함께 기록합니다. GET /me에서 서버 기록을 조회하고 POST /dex/register로 발견한 어종을 등록합니다. 기록은 기능 도입 시점부터 쌓입니다. 새 진입점은 다음 ZIP 빌드에 반영됩니다. [클라이언트 연동](docs/client-integration.md) · [Lambda 연동](docs/lambda-integration.md)
+
+## Step 13.4 다섯 종류의 서버 랭킹
+
+JWT 인증이 필요한 `GET /rankings/{kind}`에서 `catches`, `rare`, `earnings`, `rod`, `dex`를 조회합니다. 기존 `GET /ranking`과 판매 수익 인덱스를 유지합니다. 나머지 네 점수는 원본과 같은 트랜잭션에서 공통 인덱스용 항목에 반영합니다. 실제 운영 GSI와 새 ZIP은 배포 단계에서 준비합니다. [API 계약](docs/api-contract.md) · [Lambda 연동](docs/lambda-integration.md)
+
+## Step 13.5 정책 조회와 낚시 이벤트 연동
+
+인증된 `GET /policy`로 서버의 강화 비용표, 시세 설정, 신규 사용자 초기 잔액을 조회합니다. 강화 비용은 실제 강화와 같은 DynamoDB 정책에서 읽습니다. C의 기존 `catch`·`rare_catch` `eventId`를 유지하며 B의 낚시 응답과 영수증 형식은 그대로 사용합니다. [API 계약](docs/api-contract.md) · [Lambda 연동](docs/lambda-integration.md)
+
+## Step 13.7 최종 인수인계
+
+현재 공통 ZIP은 Python 3.13 진입점 10개를 포함합니다. HTTP 경로 9개와 내부 시세 갱신을 구분하며, 인증·인가와 배포는 C 래퍼에서 연결합니다. ZIP은 Git 제외 대상입니다. Step 14의 실제 AWS·클라이언트 통합 결과는 별도로 확인합니다.
+
+- [A 담당 클라이언트 인계](docs/handoff-client.md)
+- [C 담당 인프라 인계](docs/handoff-infrastructure.md)
+- [API 계약](docs/api-contract.md)
+- [최종 검증 및 ZIP 메타데이터](docs/final-validation.md#step-137-최종-패키징과-인수인계)

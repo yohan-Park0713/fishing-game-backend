@@ -36,6 +36,8 @@ def read_result(item: dict, fields: dict[str, type]) -> dict:
     if result.keys() != fields.keys():
         raise InputValidationError("Invalid stored operation result")
     return {
-        name: read_integer(result, name) if kind is int else read_string(result, name)
+        name: read_integer(result, name)
+        if kind is int
+        else require_type(result[name], kind)
         for name, kind in fields.items()
     }

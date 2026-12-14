@@ -22,6 +22,7 @@ def lambda_handler(
             engine=deps.engine,
             reward_quantity=deps.reward_quantity,
             cooldown_ms=deps.cooldown_ms,
+            rare_fish_ids=deps.rare_fish_ids,
         )
 
         def project() -> dict:

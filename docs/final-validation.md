@@ -91,3 +91,23 @@ B는 `main`의 HEAD `d1d36fd`와 기존 Step 10·11 작업 트리 전체 중 런
 pytest **530개** 통과(19.19초), Ruff lint·format 통과, Bandit 탐지 0건(기존 빌더 nosec 경고), 두 pip-audit에서 알려진 취약점 미탐지, pip check 및 git diff --check 통과입니다. 이 범위에서 소스·문서의 GitHub 업데이트를 진행할 수 있습니다. ZIP은 Git 제외 경로에 있으므로 해시와 함께 별도 전달합니다.
 
 [C 배포 및 복원](lambda-integration.md#step-12-c-배포-인계) · [A 연동](client-integration.md#step-12-a-연결-순서) · [배포 후 공동 검증](team-integration-checklist.md#step-12-배포-후-공동-검증)
+
+## Step 13.7 최종 패키징과 인수인계
+
+기준 커밋 `b03bd96d` 이후 사용자 프로필·외형 저장, 누적 기록과 도감 등록, 랭킹 5종, 정책 조회 및 기존 C `eventId` 계약을 통합했습니다. 기존 게임 API와 내부 시세 갱신을 유지했습니다. 같은 로컬 상태에서 일반·희귀어 보상부터 판매·강화·도감·시세·프로필·랭킹·정책까지 검증했습니다. Step 13.6의 동시성 테스트 30개 × 10회가 모두 통과했습니다. 기존 사용자의 신규 누적치는 도입 시점부터 집계되며, 공개 랭킹 투영이 없는 사용자는 관련 거래 후에 포함됩니다. 입질 2단계 API는 선택 사항으로 남겼습니다.
+
+| 산출물 | Step 12 기존 ZIP | Step 13.7 최종 ZIP |
+|---|---:|---:|
+| SHA-256 | `1b1e893b2122931bc2c560520310822cc62a0ceca0816e9ba423d6a59cad5a87` | `8a7c9bef757df9d27e03b65882e72adaabed9a0f3e23c1e4a2c45df1c63b06df` |
+| 압축 크기 | 18,158,029 bytes | 18,172,401 bytes |
+| 압축 해제 크기 | 24,560,819 bytes | 24,609,234 bytes |
+| ZIP 항목 | 2,316개 | 2,327개 |
+| Python 진입점 | 6개 | 10개 |
+
+경로는 `dist/fishing-game-lambda.zip`입니다. 잠금 파일은 유지했고 B 소스는 49개에서 60개로 늘었습니다. 순수 Python 3.13 의존성은 boto3 1.44.18, botocore 1.44.18, jmespath 1.1.0, python-dateutil 2.9.0.post0, s3transfer 0.19.3, six 1.17.0, urllib3 2.8.0입니다. 압축 크기는 14,372 bytes 늘었습니다. ZIP은 Git에서 제외합니다.
+
+- **PASS** — 잠금 해시와 맞는 같은 휠로 두 번 빌드해 SHA-256 일치를 확인했습니다. Windows Python 3.13.2 격리 프로세스에서 진입점 10개 import, JSON 직렬화, 인증·인가 없는 요청 거부, 네트워크 및 AWS 자격 증명 조회 차단을 확인했습니다. 관리·테스트 코드와 개인 환경 설정을 패키지에서 제외했습니다.
+- **PASS** — Step 13.6 공유 게임 흐름 및 이전 영수증 재조회. Step 13.7 전체 pytest 644개, Ruff lint·format, Bandit, 개발·런타임 잠금 파일 pip-audit, pip check, git diff --check.
+- **NOT VERIFIED** — 실제 Linux Lambda 실행, C의 JWT·IAM·GSI·라우팅·CORS, A의 화면 연결과 WebSocket 중복 알림 처리. 검증 범위는 Step 14의 승인된 개발 테스트 사용자로 제한합니다.
+
+[A 최종 인계](handoff-client.md) · [C 최종 인계 및 정확한 빌드 명령](handoff-infrastructure.md) · [API 계약](api-contract.md)

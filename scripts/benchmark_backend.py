@@ -189,6 +189,9 @@ def stub_cases(warmup: int, iterations: int, repeats: int) -> dict:
             "ExpressionAttributeNames": {"#pk": "PK", "#sk": "SK"},
             "ExpressionAttributeValues": encode_item({":pk": PK, ":prefix": "FISH#"}),
         }
+        dex_args = inventory_args | {
+            "ExpressionAttributeValues": encode_item({":pk": PK, ":prefix": "DEX#"}),
+        }
         ranking_args = {
             "TableName": SETTINGS.table_name,
             "IndexName": INDEX,
@@ -243,6 +246,7 @@ def stub_cases(warmup: int, iterations: int, repeats: int) -> dict:
                 },
                 inventory_args,
             )
+            stub.add_response("query", {"Items": []}, dex_args)
         profiles = measure(
             lambda: profile.get_profile(USER),
             warmup=warmup,
@@ -258,7 +262,7 @@ def stub_cases(warmup: int, iterations: int, repeats: int) -> dict:
     return {
         "stored_sale_result": receipts | {"db_calls_per_operation": {"GetItem": 1}},
         "profile_one_inventory_page": profiles
-        | {"db_calls_per_operation": {"GetItem": 2, "Query": 1}},
+        | {"db_calls_per_operation": {"GetItem": 2, "Query": 2}},
         "ranking_top_ten_one_page": rankings | {"db_calls_per_operation": {"Query": 1}},
     }
 

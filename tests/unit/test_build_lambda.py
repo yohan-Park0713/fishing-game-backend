@@ -13,6 +13,10 @@ def test_deployment_probe_covers_all_supported_entrypoints():
         "upgrade",
         "market_price",
         "profile",
+        "profile_update",
+        "dex_register",
+        "rankings",
+        "policy",
         "ranking",
     }
 

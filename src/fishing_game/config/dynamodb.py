@@ -17,6 +17,14 @@ def ranking_index_name(value: str | None = None) -> str:
     return value
 
 
+def leaderboard_index_name(value: str | None = None) -> str:
+    if value is None:
+        value = os.environ.get("FISHING_LEADERBOARD_INDEX", "")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{3,255}", require_type(value, str)):
+        raise InputValidationError("Invalid FISHING_LEADERBOARD_INDEX")
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class DynamoDBSettings:
     table_name: str

@@ -24,7 +24,7 @@ def test_sdk_benchmark_runs_with_expected_offline_paths():
     assert cases["stored_sale_result"]["db_calls_per_operation"] == {"GetItem": 1}
     assert cases["profile_one_inventory_page"]["db_calls_per_operation"] == {
         "GetItem": 2,
-        "Query": 1,
+        "Query": 2,
     }
     assert cases["ranking_top_ten_one_page"]["db_calls_per_operation"] == {"Query": 1}
     assert all(result["calls"] == 2 for result in cases.values())

@@ -32,7 +32,7 @@ def require_market_price(value: object) -> int:
     return value
 
 
-def _coefficient(value: Number) -> Decimal:
+def require_market_coefficient(value: Number) -> Decimal:
     value = require_finite_number(value)
     if isinstance(value, int):
         value = require_market_integer(value)
@@ -68,8 +68,8 @@ class MarketPolicy:
             raise InputValidationError("Expected market minimum <= base <= maximum")
         if self.max_step is not None:
             require_market_price(self.max_step)
-        sensitivity = _coefficient(self.sensitivity)
-        recovery_rate = _coefficient(self.recovery_rate)
+        sensitivity = require_market_coefficient(self.sensitivity)
+        recovery_rate = require_market_coefficient(self.recovery_rate)
         if recovery_rate > 1:
             raise InputValidationError(
                 "Market recovery rate must be between zero and one"

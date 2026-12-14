@@ -14,8 +14,11 @@ class Operation(StrEnum):
     SELL = "sell"
     UPGRADE = "upgrade"
     PROFILE = "profile"
+    PROFILE_UPDATE = "profile_update"
+    DEX_REGISTER = "dex_register"
     RANKING = "ranking"
     MARKET_PRICE = "market_price"
+    POLICY = "policy"
 
 
 _LEVEL_NAMES = {

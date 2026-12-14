@@ -4,7 +4,7 @@ from threading import Barrier, Lock
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from fishing_game.common.errors import DataConflictError
+from fishing_game.common.errors import DataConflictError, FishingCooldownError
 from fishing_game.config.dynamodb import DynamoDBSettings
 from fishing_game.model.fishing import FishCandidate, FishingResult
 from fishing_game.model.identifiers import RequestId, UserId
@@ -31,6 +31,11 @@ class RewardStore:
     def get_item(self, **params):
         with self.lock:
             assert params["ConsistentRead"] is True
+            key = decode_item(params["Key"])
+            if key["SK"] == "META":
+                return {"Item": encode_item({**key, "balance": 100})}
+            if key["SK"].startswith("DEX#"):
+                return {}
             return {} if self.receipt is None else {"Item": self.receipt}
 
     def transact_write_items(self, **params):
@@ -45,7 +50,8 @@ class RewardStore:
                 raise ClientError(
                     {
                         "Error": {"Code": "TransactionCanceledException"},
-                        "CancellationReasons": [{"Code": "None"}] * 2
+                        "CancellationReasons": [{"Code": "None"}]
+                        * (len(params["TransactItems"]) - 1)
                         + [{"Code": "ConditionalCheckFailed"}],
                     },
                     "TransactWriteItems",
@@ -82,7 +88,7 @@ def test_distinct_fishing_keys_cannot_both_create_the_first_cooldown_timestamp()
             actions = params["TransactItems"]
             meta = actions[0]["Update"]
             assert "attribute_not_exists(#last)" in meta["ConditionExpression"]
-            receipt = actions[2]["Put"]["Item"]
+            receipt = actions[-1]["Put"]["Item"]
             ready.wait(timeout=5)
             with lock:
                 if "last_fishing_at_ms" in rows["META"]:
@@ -90,7 +96,7 @@ def test_distinct_fishing_keys_cannot_both_create_the_first_cooldown_timestamp()
                         {
                             "Error": {"Code": "TransactionCanceledException"},
                             "CancellationReasons": [{"Code": "ConditionalCheckFailed"}]
-                            + [{"Code": "None"}] * 2,
+                            + [{"Code": "None"}] * (len(actions) - 1),
                         },
                         "TransactWriteItems",
                     )
@@ -122,7 +128,7 @@ def test_distinct_fishing_keys_cannot_both_create_the_first_cooldown_timestamp()
                 reward_quantity=lambda _: 1,
                 cooldown_ms=100,
             )
-        except DataConflictError:
+        except (DataConflictError, FishingCooldownError):
             return None
 
     keys = ("first", "second")
@@ -237,6 +243,7 @@ def test_concurrent_sales_compare_counter_then_replan_only_the_loser(same_key):
                 current["balance"] += values[":credit"]
                 current["total_sales_revenue"] = (score or 0) + values[":credit"]
                 current["ranking_pk"] = values[":ranking"]
+                current["total_sold_quantity"] = values[":new0"]
                 rows[key] = encode_item(current)
                 rows[receipt_key] = receipt
                 return {}
@@ -263,4 +270,231 @@ def test_concurrent_sales_compare_counter_then_replan_only_the_loser(same_key):
     assert (meta["balance"], meta["total_sales_revenue"]) == (
         (126, 26) if same_key else (152, 52)
     )
+    assert meta["total_sold_quantity"] == (2 if same_key else 4)
     assert len(attempts) == (2 if same_key else 3)
+
+
+class RecordStore:
+    """Model conditional record publication under one lock for two prepared callers."""
+
+    def __init__(self):
+        self.rows = {"META": {"balance": 100, "look": 5}}
+        self.ready = Barrier(2)
+        self.lock = Lock()
+        self.tokens = []
+        self.attempts = 0
+
+    def get_item(self, **request):
+        assert request["ConsistentRead"]
+        key = decode_item(request["Key"])
+        assert key["PK"] == "USER#fisher"
+        with self.lock:
+            row = self.rows.get(key["SK"])
+            return {} if row is None else {"Item": encode_item(key | row)}
+
+    def transact_write_items(self, **request):
+        with self.lock:
+            self.attempts += 1
+            synchronized = self.attempts <= 2
+        if synchronized:
+            self.ready.wait(timeout=5)
+        with self.lock:
+            self.tokens.append(request["ClientRequestToken"])
+            updates = {}
+            failures = []
+            for action in request["TransactItems"]:
+                kind, spec = next(iter(action.items()))
+                if kind == "Put":
+                    item = decode_item(spec["Item"])
+                    key = item.pop("SK")
+                    del item["PK"]
+                    ok = "ConditionExpression" not in spec or key not in self.rows
+                    values = item
+                else:
+                    key = decode_item(spec["Key"])["SK"]
+                    existing = self.rows.get(key)
+                    attrs = spec["ExpressionAttributeNames"]
+                    params = decode_item(spec.get("ExpressionAttributeValues", {}))
+                    ok = self._condition(
+                        spec["ConditionExpression"], existing, attrs, params
+                    )
+                    values = (existing or {}).copy()
+                    if ok and kind == "Update":
+                        update = spec["UpdateExpression"].removeprefix("SET ")
+                        if key.startswith("FISH#"):
+                            assert update == (
+                                "#qty = if_not_exists(#qty, :zero) + :qty"
+                            )
+                            values["quantity"] = (
+                                values.get("quantity", 0) + params[":qty"]
+                            )
+                        else:
+                            for assignment in update.split(", "):
+                                name, operand = assignment.split(" = ")
+                                values[attrs[name]] = params[operand]
+                failures.append({"Code": "None" if ok else "ConditionalCheckFailed"})
+                updates[key] = values
+            if any(reason["Code"] != "None" for reason in failures):
+                raise ClientError(
+                    {
+                        "Error": {"Code": "TransactionCanceledException"},
+                        "CancellationReasons": failures,
+                    },
+                    "TransactWriteItems",
+                )
+            self.rows.update(updates)
+            return {}
+
+    @staticmethod
+    def _condition(condition, row, attrs, values):
+        if condition.startswith("attribute_not_exists(#pk) OR"):
+            assert (
+                condition
+                == "attribute_not_exists(#pk) OR (#qty >= :zero AND #qty <= :limit)"
+            )
+            return row is None or 0 <= row["quantity"] <= values[":limit"]
+        for clause in condition.split(" AND "):
+            if clause == "attribute_exists(#pk)":
+                if row is None:
+                    return False
+            elif clause == "attribute_not_exists(#pk)":
+                if row is not None:
+                    return False
+            elif clause.startswith("attribute_not_exists("):
+                if attrs[clause.removeprefix("attribute_not_exists(")[:-1]] in (
+                    row or {}
+                ):
+                    return False
+            else:
+                name, value = clause.split(" = ")
+                if (row or {}).get(attrs[name]) != values[value]:
+                    return False
+        return True
+
+
+@pytest.mark.parametrize("same_fish", [False, True])
+@pytest.mark.parametrize("registration", [False, True])
+def test_record_transactions_contend_atomically_and_replay(same_fish, registration):
+    store = RecordStore()
+    game = build_game(store)
+    ids = ("starlight_koi", "starlight_koi" if same_fish else "golden_carp")
+    if registration:
+        for species in ids:
+            store.rows["DEX#" + species] = {
+                "total_caught": 4,
+                "first_caught_at_ms": 10,
+                "registered": False,
+            }
+    user = UserId("fisher")
+
+    def operation(index):
+        fish_id = ids[index]
+        key = f"key-{index}"
+        if registration:
+            return game.register_dex(
+                user,
+                fish_id,
+                key=key,
+                request_id=RequestId(),
+                allowed_fish_ids=frozenset(ids),
+            )
+        return game.fish(
+            user,
+            key=key,
+            request_id=RequestId(),
+            engine=FishingEngine([FishCandidate(fish_id, 1)], randbelow=lambda _: 0),
+            reward_quantity=lambda _: 2,
+        )
+
+    def try_operation(index):
+        try:
+            return operation(index)
+        except DataConflictError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(try_operation, range(2)))
+    assert all(result is not None for result in results)
+    first_seen = {
+        key: item["first_caught_at_ms"]
+        for key, item in store.rows.items()
+        if key.startswith("DEX#")
+    }
+    for index, result in enumerate(results):
+        replay = operation(index)
+        if result is not None:
+            assert replay == result
+    assert len(set(store.tokens)) == len(store.tokens)
+    meta = store.rows["META"]
+    assert (meta["balance"], meta["look"]) == (100, 5)
+    for key, first_time in first_seen.items():
+        assert store.rows[key]["first_caught_at_ms"] == first_time
+    if registration:
+        assert meta["registered_species_count"] == len(set(ids))
+        assert store.rows["RANK#dex"]["leaderboard_score"] == len(set(ids))
+        assert all(store.rows["DEX#" + species]["registered"] for species in ids)
+        assert not any(key.startswith("FISH#") for key in store.rows)
+    else:
+        assert (meta["total_catches"], meta["total_rare_catches"]) == (4, 4)
+        assert meta["discovered_species_count"] == len(set(ids))
+        assert store.rows["RANK#catches"]["leaderboard_score"] == 4
+        assert store.rows["RANK#rare"]["leaderboard_score"] == 4
+        for species in set(ids):
+            quantity = ids.count(species) * 2
+            assert store.rows["DEX#" + species]["total_caught"] == quantity
+            assert store.rows["FISH#" + species]["quantity"] == quantity
+
+
+@pytest.mark.parametrize("same_key", [False, True])
+def test_registration_races_with_registration_or_another_catch(same_key):
+    store = RecordStore()
+    user = UserId("fisher")
+    fish_id = "starlight_koi"
+    store.rows["DEX#" + fish_id] = {
+        "total_caught": 2,
+        "first_caught_at_ms": 50,
+        "registered": False,
+    }
+    store.rows["FISH#" + fish_id] = {"quantity": 2}
+    store.rows["META"].update(
+        total_catches=2, total_rare_catches=2, discovered_species_count=1
+    )
+    game = build_game(store)
+
+    def register():
+        return game.register_dex(
+            user,
+            fish_id,
+            key="register-key",
+            request_id=RequestId(),
+            allowed_fish_ids=frozenset({fish_id}),
+        )
+
+    def catch():
+        return game.fish(
+            user,
+            key="catch-key",
+            request_id=RequestId(),
+            engine=FishingEngine([FishCandidate(fish_id, 1)]),
+            reward_quantity=lambda _: 3,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = pool.submit(register)
+        other = pool.submit(register if same_key else catch)
+        assert pending.result()["registered"]
+        other.result()
+    dex = store.rows["DEX#" + fish_id]
+    quantity = 2 if same_key else 5
+    assert (dex["registered"], dex["first_caught_at_ms"], dex["total_caught"]) == (
+        True,
+        50,
+        quantity,
+    )
+    assert dex["registered_at_ms"] >= 50
+    assert store.rows["FISH#" + fish_id]["quantity"] == quantity
+    assert store.rows["META"]["registered_species_count"] == 1
+    assert store.rows["RANK#dex"]["leaderboard_score"] == 1
+    assert store.rows["META"]["discovered_species_count"] == 1
+    assert store.rows["META"]["total_catches"] == quantity
+    assert sum(key.startswith("IDEM#dex_register#") for key in store.rows) == 1

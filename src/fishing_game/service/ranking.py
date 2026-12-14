@@ -1,5 +1,6 @@
 """Apply competition ranking without exposing the internal tie-break key."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from operator import itemgetter
 
@@ -18,14 +19,23 @@ class RankingService:
         self._reader = reader
 
     def top_sales(self) -> tuple[RankingEntry, ...]:
-        rows = sorted(self._reader.top_sales(), key=itemgetter(1))
-        rows.sort(key=itemgetter(0), reverse=True)
-        result = []
-        last_score = None
-        rank = 0
-        for position, (score, _, name) in enumerate(rows, start=1):
-            if score != last_score:
-                rank = position
-                last_score = score
-            result.append(RankingEntry(rank, name, score))
-        return tuple(result)
+        return tuple(
+            RankingEntry(rank, name, score)
+            for rank, (score, _, name) in competition_positions(
+                self._reader.top_sales()
+            )
+        )
+
+
+def competition_positions[T: (tuple[int, str], tuple[int, str, str])](
+    rows: list[T],
+) -> Iterator[tuple[int, T]]:
+    ordered = sorted(rows, key=itemgetter(1))
+    ordered.sort(key=itemgetter(0), reverse=True)
+    last_score = None
+    rank = 0
+    for position, row in enumerate(ordered, start=1):
+        if row[0] != last_score:
+            rank = position
+            last_score = row[0]
+        yield rank, row

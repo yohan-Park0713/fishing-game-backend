@@ -121,7 +121,7 @@ def process_market_request[T](
     return _process(Operation.MARKET_PRICE, logger, dispatch)
 
 
-def process_read_request[T](
+def process_authenticated_request[T](
     *,
     operation: Operation,
     auth_context: object,

@@ -25,7 +25,7 @@ from scripts.aws_validation import (
 
 def seed_request(manifest: Manifest) -> dict:
     catalog = manifest.catalog
-    catalog.keys()
+    manifest.keys()
     condition = {
         "TableName": TABLE,
         "ConditionExpression": "attribute_not_exists(#pk)",
@@ -43,7 +43,7 @@ def seed_request(manifest: Manifest) -> dict:
             *({"Put": condition | {"Item": encode_item(item)}} for item in items),
             *(
                 {"ConditionCheck": condition | {"Key": encode_item(key)}}
-                for key in catalog.dynamic_keys()
+                for key in catalog.dynamic_keys(version=manifest.version)
             ),
         ],
     }

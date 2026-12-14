@@ -11,9 +11,9 @@
 .\.venv\Scripts\python.exe -m scripts.build_lambda --wheel-dir path/to/wheels
 ```
 
-`dist/fishing-game-lambda.zip`의 루트에 `fishing_game/`과 boto3 런타임 의존성을 둡니다. 네 함수가 동일한 코드를 쓰므로 공통 ZIP 하나를 사용합니다. `requirements-lambda.txt`는 각각의 버전과 SHA-256을 고정합니다. 현재 순수 Python `none-any` 휠만 사용하며 플랫폼별 바이너리나 바이트코드, 별도 휠 CLI 스크립트는 포함하지 않습니다. 네이티브 의존성이 생기면 대상 Lambda Linux 런타임·아키텍처에서 만든 휠과 검증 경로를 따로 정해야 합니다. SDK의 실행 중 import되는 boto3·botocore 문서화 모듈과 라이선스 메타데이터는 유지합니다. 프로젝트 문서·테스트·개발 스크립트는 제외합니다. 실제 아키텍처 선택은 C 담당과 합의합니다. [AWS Python ZIP 패키징](https://docs.aws.amazon.com/lambda/latest/dg/python-package.html)
+`dist/fishing-game-lambda.zip`의 루트에 `fishing_game/`과 boto3 런타임 의존성을 둡니다. 게임 함수의 공통 소스와 의존성은 ZIP 하나에 구성합니다. `requirements-lambda.txt`는 각각의 버전과 SHA-256을 고정합니다. 현재 순수 Python `none-any` 휠만 사용하며 플랫폼별 바이너리나 바이트코드, 별도 휠 CLI 스크립트는 포함하지 않습니다. 네이티브 의존성이 생기면 대상 Lambda Linux 런타임·아키텍처에서 만든 휠과 검증 경로를 따로 정해야 합니다. SDK의 실행 중 import되는 boto3·botocore 문서화 모듈과 라이선스 메타데이터는 유지합니다. 프로젝트 문서·테스트·개발 스크립트는 제외합니다. 실제 아키텍처 선택은 C 담당과 합의합니다. [AWS Python ZIP 패키징](https://docs.aws.amazon.com/lambda/latest/dg/python-package.html)
 
-빌드는 동일 입력의 ZIP 순서·타임스탬프·권한을 고정하고, 성공한 검증 뒤 크기와 SHA-256을 출력합니다. 공유받은 ZIP은 전달받은 SHA-256과 먼저 대조합니다. 검증기는 ZIP을 프로젝트 밖에 풀어 `-I -S -B`로 실행하며 자격 증명 조회와 네트워크를 차단합니다. Windows 로컬에서는 네 import, 기본 인증 거부, JSON 응답, 고정 런타임 버전을 검증했습니다. 실제 Lambda Linux에서의 import와 실행은 아직 검증하지 않았습니다.
+빌드는 동일 입력의 ZIP 순서·타임스탬프·권한을 고정하고, 성공한 검증 뒤 크기와 SHA-256을 출력합니다. 공유받은 ZIP은 전달받은 SHA-256과 먼저 대조합니다. 검증기는 ZIP을 프로젝트 밖에 풀어 `-I -S -B`로 실행하며 자격 증명 조회와 네트워크를 차단합니다. Windows 로컬에서 기존 ZIP의 여섯 진입점과 현재 소스의 열 진입점을 각각 확인했습니다. 새 소스의 독립 ZIP 검증은 Step 13.7에서 진행합니다. 실제 Lambda Linux에서의 import와 실행은 아직 검증하지 않았습니다.
 
 ## 진입점과 배포 상태
 
@@ -22,9 +22,15 @@
 | 낚시 | `fishing_game.handler.fishing.lambda_handler` |
 | 판매 | `fishing_game.handler.sell.lambda_handler` |
 | 업그레이드 | `fishing_game.handler.upgrade.lambda_handler` |
-| 시세 | `fishing_game.handler.market_price.lambda_handler` |
+| 시세 (내부 스케줄) | `fishing_game.handler.market_price.lambda_handler` |
+| GET /me | `fishing_game.handler.profile.lambda_handler` |
+| GET /ranking | `fishing_game.handler.ranking.lambda_handler` |
+| PUT /me/profile | `fishing_game.handler.profile_update.lambda_handler` |
+| POST /dex/register | `fishing_game.handler.dex_register.lambda_handler` |
+| GET /rankings/{kind} | `fishing_game.handler.rankings.lambda_handler` |
+| GET /policy | `fishing_game.handler.policy.lambda_handler` |
 
-현재 ZIP은 **Python 3.13 배포 후보 산출물**입니다. 위 값을 그대로 지정한 기본 진입점은 배포 어댑터가 주입되지 않으면 `authentication_required`를 반환하며 DynamoDB 클라이언트를 만들지 않습니다. 실제 게임 호출을 허용하려면 C 담당의 서버 소유 Python 조립 진입점에서 검증된 의존성을 생성하고, 위 함수에 명시적으로 `runtime=` 인자로 연결해야 합니다. 조립 진입점이 생기면 Lambda의 핸들러 설정도 그 경로로 합의합니다.
+기존 ZIP은 Step 12에서 생성한 Python 3.13 산출물이며 열 진입점 목록은 현재 소스 기준입니다. 위 값을 그대로 지정한 기본 진입점은 배포 어댑터가 주입되지 않으면 `authentication_required`를 반환하며 DynamoDB 클라이언트를 만들지 않습니다. 실제 게임 호출을 허용하려면 C 담당의 서버 소유 Python 조립 진입점에서 검증된 의존성을 생성하고, 위 함수에 명시적으로 `runtime=` 인자로 연결해야 합니다. 조립 진입점이 생기면 Lambda의 핸들러 설정도 그 경로로 합의합니다.
 
 | 설정 | 역할 |
 | --- | --- |
@@ -181,3 +187,31 @@ RankingFunction:
 4. 복원이 필요하면 GET 경로를 먼저 내리고 이전 조립본·환경값·라우팅으로 복원합니다. 테이블과 GSI, 멱등성 기록, 집계된 수익·시각을 보존합니다. 구버전 판매 공백은 별도로 기록합니다. 복구 이후 새 버전이 들어갈 때는 인덱스 상태와 사용자 초기화를 다시 확인합니다.
 
 공급 민감도는 C의 `config/game.json` 내 `market_policy.sensitivity_ratio`에 적용할 **0.005 잠정 후보**입니다. 약 25명 경제 시나리오에 근거하며 실제 규모와 플레이 간격을 측정해 조정합니다. 시세 주기·가격·가중치·비용 등 나머지 임시값은 유지합니다. 희귀어 알림의 멱등 재응답 중복 제거와 가격 읽기 통합은 선택 개선입니다. 후자는 가격·구간 조건의 일관성을 유지하는 방식으로 검토합니다. [랭킹 설계](ranking-design.md) · [경제 분석](economy-simulation.md)
+
+## Step 13.2 외형 저장 연동
+
+C의 인증된 `PUT /me/profile`에 `fishing_game.handler.profile_update.lambda_handler`를 연결하고 `ProfileUpdateRuntime(authenticate=authenticate)`를 전달합니다. 검증된 Gateway의 `requestContext`, 원본 JSON `body`, 선택 `idempotencyKey`만 넘깁니다. 라우트에서 쿼리를 거부하고 기존 JWT 어댑터가 주체를 검증하게 합니다. GET `/me`는 기존 래퍼와 권한을 사용합니다.
+
+신규 함수에 게임 테이블 `dynamodb:UpdateItem`을 허용하고 기존 인증·CORS 출처 정책을 유지한 채 허용 메서드에 `PUT`을 추가합니다. 외형 저장의 누락 사용자 응답에는 기존 404 매핑을, 일시 오류에는 기존 503 매핑을 사용합니다. 신규 진입점은 빌더의 검증 목록에 추가됐으며 기존 ZIP을 그대로 두었습니다. 새 진입점의 패키징은 최종 인계 단계에서 검증합니다.
+
+## Step 13.3 도감 등록과 누적 기록 연동
+
+POST /dex/register는 `fishing_game.handler.dex_register.lambda_handler`로 연결한다. 기존 JWT 검증 및 헤더 정규화 후 `DexRuntime(authenticate=..., allowed_fish_ids=frozenset(...))`를 신뢰된 서버 카탈로그로 조립한다. `FishingRuntime.rare_fish_ids`에는 서버 정책을 주입할 수 있다. 기본값은 A의 `starlight_koi`, `golden_carp`다. 인증 어댑터가 없는 기본 진입점은 요청을 거부한다.
+
+동일 테이블의 GetItem, Query 및 트랜잭션에 필요한 UpdateItem, PutItem, ConditionCheckItem 권한을 검토한다. 낚시·판매를 함께 교체해 기록 시작 시점을 맞추고 프로필 Lambda를 갱신한다. 테이블 이관이나 신규 GSI가 필요하지 않다. 새 진입점은 다음 ZIP 빌드 후 검증한다. 실환경에서 레거시 사용자, 동시 최초 발견, 동시 등록, 공유 META 경합 및 응답 유실을 확인한다. AWS 검증 스크립트를 새 코드로 실행할 때는 v2 매니페스트를 만드는 새 실행 ID를 사용한다. v1 매니페스트는 기존 범위의 정리에 사용할 수 있다.
+
+## Step 13.4 C 공통 랭킹 인덱스 연동
+
+서버 통합에서 `GameLeaderboardIndex`를 기존 단일 테이블에 추가하고 ACTIVE를 확인한 뒤 새 빌드의 핸들러를 배포한다. 키는 `leaderboard_pk`(S), `leaderboard_score`(N), Projection은 KEYS_ONLY다. 기존 판매 수익 GSI와 `FISHING_RANKING_INDEX`를 유지하고 `FISHING_LEADERBOARD_INDEX=GameLeaderboardIndex`를 추가한다.
+
+`GET /rankings/{kind}`를 `fishing_game.handler.rankings.lambda_handler`에 연결한다. 현재 JWT 검증기를 `LeaderboardRuntime(authenticate=...)`로 주입한다. 정규화된 이벤트는 신뢰된 `requestContext`, `pathParameters: {"kind":"catches"}`, 원본 ASCII `rawQueryString`을 사용한다. REST 어댑터에서 중복 쿼리 값이 손실되기 전에 검증하거나 보존해야 한다. 기본 진입점은 인증을 거부하며 인덱스 이름 누락은 설정 오류다. Step 13.7에서 현재 소스의 진입점 10개를 포함한 ZIP을 검증한다.
+
+신규 함수에는 두 인덱스 ARN의 Query와 테이블 ARN의 GetItem·BatchGetItem을 허용하는 최소 권한을 검토한다. 게임 쓰기 역할은 공통 랭킹 항목의 트랜잭션 PutItem을, rod가 0으로 전이 가능한 경우 DeleteItem을 허용해야 한다. 기존 테이블 전체에 같은 권한이 있더라도 키 접두사를 제한한 정책은 점검해야 한다. 낚시·강화·도감 등록 핸들러를 함께 교체한다. 구버전 롤백 후 새 점수 투영은 다시 새 버전 거래가 발생할 때까지 지연될 수 있다. 이미 투영이 없는 기존 사용자는 이관 없이 본인 점수만 보일 수 있다. AWS 검증 스크립트로 새 쓰기 코드를 실행할 때는 새 실행 ID(v3 매니페스트)를 사용한다. v1/v2는 기존 범위의 정리에 사용할 수 있다.
+
+## Step 13.5 C 정책 조회와 기존 알림 연동
+
+`GET /policy`를 `fishing_game.handler.policy.lambda_handler`에 연결한다. 기존 JWT 인증기와 `to_read_event` 정규화를 재사용한다. `PolicyRuntime(authenticate=authenticate, settings=load_public_policy)`를 주입하고, `load_public_policy`가 `PublicPolicySettings`와 `MarketSettings`를 반환하도록 조립한다. 최초 잔액은 사용자 초기화에 사용하는 `new_user.balance`, 시세 비율은 시장 갱신에 사용하는 같은 배포의 `config/game.json`, 주기 초는 실제 스케줄과 같은 배포 설정에서 가져온다. C의 `25f0658`에는 주기가 템플릿의 `rate(1 minute)`에 있다. 조회용 초 값을 같은 배포 설정에서 생성해 스케줄과 맞춘다. C 시드 설정의 대상·시작 상태·전이 끝점을 연결해 `upgrade_paths`에 주입하고 비용과 버전은 DynamoDB에서 읽는다.
+
+정확한 정책 표시에는 같은 JSON 원본을 `parse_float=Decimal`로 읽어 비율을 `MarketSettings`에 전달한다. 기존 `entry.settings.market_policy_values()`의 계산을 유지한다. C 원본을 사용한 로컬 비교에서 Decimal 곱셈으로 단순 교체하면 쏘가리의 공급량 20·60 조건에서 정수 가격이 달라졌다. 조회가 시세 계산을 바꾸는 변경과 함께 배포되지 않도록 한다. 기존 실행 테이블 설정과 POLICY 파티션 Query 권한을 사용한다. 쓰기 권한이 필요하지 않다. 소스 빌더 진입점은 10개이며 실제 ZIP은 다음 패키징에서 생성한다.
+
+`entry.rest.fish_handler`는 확인된 성공 응답에서 `fishId`를 읽고 JWT `sub`와 기존 업무 키로 `entry.http.catch_event_id()`를 호출한다. 두 메시지는 `realtime.notify.announce_catch()`가 같은 값을 넣어 전송한다. C의 생성 함수와 WebSocket ID 의미를 유지한다. 실환경에서 새 키·동일 키 재시도·다른 사용자·희귀어의 두 이벤트·실패 요청 및 알림 실패를 확인한다.

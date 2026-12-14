@@ -218,7 +218,9 @@ def test_fishing_request_is_accepted_by_stubbed_sdk_without_transport(client):
     )
     request = DynamoDBTransactions(
         DynamoDBSettings(TABLE, "us-east-1")
-    ).build_fishing_reward(work, FishingResult("fish"), quantity=1)
+    ).build_fishing_reward(
+        work, FishingResult("fish"), quantity=1, now_ms=1000, counters={}, entry=None
+    )
     with Stubber(client) as stub:
         stub.add_response("transact_write_items", {}, request)
         assert client.transact_write_items(**request) == {}

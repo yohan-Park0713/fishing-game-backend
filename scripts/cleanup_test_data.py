@@ -21,7 +21,7 @@ from scripts.aws_validation import (
 
 def cleanup_request(manifest: Manifest) -> dict:
     catalog = manifest.catalog
-    keys = catalog.keys()
+    keys = manifest.keys()
     marker, *data = keys
     return {
         "ClientRequestToken": hashlib.sha256(
@@ -71,7 +71,7 @@ def main(argv=None):
         raise
     record(catalog, "cleanup", "completed")
     print(
-        f"PASS cleanup {catalog.run_id}: {len(catalog.keys())} tracked keys requested"
+        f"PASS cleanup {catalog.run_id}: {len(manifest.keys())} tracked keys requested"
     )
 
 
