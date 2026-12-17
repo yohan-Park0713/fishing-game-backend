@@ -121,7 +121,7 @@ pytest **530개** 통과(19.19초), Ruff lint·format 통과, Bandit 탐지 0건
 |---|---|
 | 로컬 회귀 | Windows Python 3.13.2, pytest 678개 통과. 외형 전용 계약, 닉네임 저장, GET /me, 기존 랭킹과 신규 랭킹 5종, 점수·순위·게임 기록 보존 검증 |
 | 품질·보안 | Ruff lint·format, Bandit, pip check, 개발 환경·Lambda 잠금 파일 pip-audit, git diff --check 통과 |
-| Windows ZIP | `dist/fishing-game-lambda.zip`, 18,173,475 bytes, SHA-256 `4815c5fe6b46cfdc475120b9958f451170ae8104e9887bafbc484cb81dbdc02c` |
+| Windows ZIP | `dist/step-14.8/fishing-game-lambda.zip`, 18,172,863 bytes, SHA-256 `07c1cefccfb995aaf12f1a2ce066dd012a107f3e0016587dcefdca7e54f7eca9` |
 | 재현성 | Git에 저장되는 소스 바이트와 동일한 해시 고정 휠로 만든 두 독립 ZIP의 SHA-256 일치 |
 | 독립 검증 | `--verify-only` 통과. 진입점 10개 import, 미인증 요청 차단, JSON 응답 및 런타임 의존성 확인. `fishing_game/model/nickname.py` 포함 |
 

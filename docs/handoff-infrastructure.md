@@ -7,7 +7,7 @@ $releaseSha = '<전체-커밋-SHA>'
 $buildDir = Join-Path ([System.IO.Path]::GetTempPath()) ("fishing-release-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $buildDir | Out-Null
 $sourceZip = Join-Path $buildDir 'source.zip'
-git archive --format=zip "--output=$sourceZip" $releaseSha src scripts/build_lambda.py requirements-lambda.txt
+git -c core.autocrlf=false -c core.eol=lf archive --format=zip "--output=$sourceZip" $releaseSha src scripts/build_lambda.py requirements-lambda.txt
 if ($LASTEXITCODE -ne 0) { throw 'Source archive failed' }
 $sourceDir = Join-Path $buildDir 'source'
 Expand-Archive -LiteralPath $sourceZip -DestinationPath $sourceDir
@@ -23,7 +23,7 @@ try {
 }
 ```
 
-`$sourceDir/dist/fishing-game-lambda.zip`의 Step 14.8 Windows 인계 기준은 **18,173,475 bytes**, SHA-256 `4815c5fe6b46cfdc475120b9958f451170ae8104e9887bafbc484cb81dbdc02c`입니다. [최종 검증 기록](final-validation.md)에 압축 해제 크기와 검증 범위를 기록했습니다. 해시 재현은 Windows Python 3.13.2에서 확인했습니다. 잠금 해시가 일치하는 오프라인 휠은 `-m scripts.build_lambda --wheel-dir <wheel-directory>`로 사용할 수 있습니다. B의 공통 ZIP은 Python 소스와 런타임 의존성을 제공합니다. C의 기존 배포 루트에는 `entry/`, 서버 `config/`, 필요한 실시간 모듈을 함께 조립합니다. 실제 Lambda Handler 설정은 JWT 또는 내부 인가를 연결한 C 래퍼를 가리킵니다.
+`$sourceDir/dist/fishing-game-lambda.zip`의 Step 14.8 Windows 인계 기준은 **18,172,863 bytes**, SHA-256 `07c1cefccfb995aaf12f1a2ce066dd012a107f3e0016587dcefdca7e54f7eca9`입니다. [최종 검증 기록](final-validation.md)에 압축 해제 크기와 검증 범위를 기록했습니다. 해시 재현은 Windows Python 3.13.2에서 확인했습니다. 잠금 해시가 일치하는 오프라인 휠은 `-m scripts.build_lambda --wheel-dir <wheel-directory>`로 사용할 수 있습니다. B의 공통 ZIP은 Python 소스와 런타임 의존성을 제공합니다. C의 기존 배포 루트에는 `entry/`, 서버 `config/`, 필요한 실시간 모듈을 함께 조립합니다. 실제 Lambda Handler 설정은 JWT 또는 내부 인가를 연결한 C 래퍼를 가리킵니다.
 
 | 호출 | B 진입점 | 런타임 | DynamoDB 최소 권한 후보 |
 |---|---|---|---|
