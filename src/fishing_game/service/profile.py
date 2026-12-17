@@ -17,6 +17,7 @@ class Profile:
     look: int
     stats: tuple[tuple[str, int], ...]
     dex: tuple[tuple[str, DexEntry], ...]
+    nickname: str
 
 
 class ProfileService:
@@ -27,7 +28,7 @@ class ProfileService:
         meta = self._reader.get_profile_meta(user_id)
         if meta is None:
             raise ResourceNotFoundError("User profile does not exist")
-        balance, look, stats = meta
+        balance, look, stats, nickname = meta
         rod_state = self._reader.get_upgrade_state(user_id, ROD_TARGET, consistent=True)
         if rod_state is None:
             raise DataConflictError("User profile initialization is incomplete")
@@ -45,4 +46,5 @@ class ProfileService:
             look,
             stats,
             tuple(self._reader.list_dex(user_id)),
+            nickname,
         )

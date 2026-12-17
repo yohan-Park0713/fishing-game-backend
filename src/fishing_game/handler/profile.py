@@ -23,6 +23,7 @@ def lambda_handler(
             },
             "upgrades": {ROD_TARGET: render_integer(profile.rod_state)},
             "look": render_integer(profile.look),
+            "nickname": profile.nickname,
             "stats": {name: render_integer(value) for name, value in profile.stats},
             "dex": {
                 fish_id: {

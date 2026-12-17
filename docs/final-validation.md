@@ -112,3 +112,17 @@ pytest **530개** 통과(19.19초), Ruff lint·format 통과, Bandit 탐지 0건
 - **NOT VERIFIED** — 실제 Linux Lambda 실행, C의 JWT·IAM·GSI·라우팅·CORS, A의 화면 연결과 WebSocket 중복 알림 처리. 검증 범위는 Step 14의 승인된 개발 테스트 사용자로 제한합니다.
 
 [A 최종 인계](handoff-client.md) · [C 최종 인계 및 정확한 빌드 명령](handoff-infrastructure.md) · [API 계약](api-contract.md)
+
+## Step 14.8 닉네임 수정 릴리스 검증
+
+기준 커밋은 `e6229a4591bdd23e4f484596d94b1385a7d34b30`이며 패키지의 `src` Git 트리 ID는 `f489969facf88cbcbdb70060066c024c0c82dc0b`입니다. 이 절을 포함한 커밋의 전체 SHA로 [C 인계 명령](handoff-infrastructure.md)을 실행할 수 있습니다.
+
+| 항목 | 결과 |
+|---|---|
+| 로컬 회귀 | Windows Python 3.13.2, pytest 678개 통과. 외형 전용 계약, 닉네임 저장, GET /me, 기존 랭킹과 신규 랭킹 5종, 점수·순위·게임 기록 보존 검증 |
+| 품질·보안 | Ruff lint·format, Bandit, pip check, 개발 환경·Lambda 잠금 파일 pip-audit, git diff --check 통과 |
+| Windows ZIP | `dist/fishing-game-lambda.zip`, 18,173,475 bytes, SHA-256 `4815c5fe6b46cfdc475120b9958f451170ae8104e9887bafbc484cb81dbdc02c` |
+| 재현성 | Git에 저장되는 소스 바이트와 동일한 해시 고정 휠로 만든 두 독립 ZIP의 SHA-256 일치 |
+| 독립 검증 | `--verify-only` 통과. 진입점 10개 import, 미인증 요청 차단, JSON 응답 및 런타임 의존성 확인. `fishing_game/model/nickname.py` 포함 |
+
+Ubuntu 결과와 다운로드는 해당 커밋의 Backend CI 실행에서 확인합니다. 실제 AWS 배포, C의 JWT·IAM·본문 전달, 운영 DynamoDB의 동시 쓰기와 GSI 전파, A의 v3 화면은 이 로컬 검증 범위 밖입니다.

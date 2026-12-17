@@ -161,6 +161,29 @@ def queue_batch(stub, users, items=(), unprocessed=()):
 
 
 @pytest.mark.parametrize("kind", ["catches", "rare", "earnings", "rod", "dex"])
+def test_changed_display_name_only_changes_public_name(endpoint, kind):
+    stub, runtime = endpoint
+    results = []
+    for name in ("OldPlayer", "NewPlayer"):
+        queue_query(
+            stub, kind, [score_row(kind, "other", 9), score_row(kind, "caller", 5)]
+        )
+        queue_own(stub, kind, 5)
+        queue_batch(
+            stub,
+            ["other", "caller"],
+            [("other", {"display_name": "Other"}), ("caller", {"display_name": name})],
+        )
+        results.append(lambda_handler(event(kind), None, runtime=runtime)["data"])
+    before, after = results
+    assert before["entries"][1]["name"] == "OldPlayer"
+    assert after["entries"][1] == before["entries"][1] | {"name": "NewPlayer"}
+    assert after["entries"][1]["rank"] == "2"
+    before["entries"][1]["name"] = "NewPlayer"
+    assert after == before
+
+
+@pytest.mark.parametrize("kind", ["catches", "rare", "earnings", "rod", "dex"])
 def test_each_kind_routes_to_index_and_reads_authoritative_self_score(endpoint, kind):
     stub, runtime = endpoint
     queue_query(stub, kind, [score_row(kind, "caller", 5)])

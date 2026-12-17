@@ -109,6 +109,24 @@ def test_top_ten_does_not_extend_boundary_tie(endpoint, more):
     assert [row["rank"] for row in ranking] == [1] * 8 + [9, 9]
 
 
+def test_legacy_ranking_displays_name_after_index_projection_updates(endpoint):
+    stub, runtime = endpoint
+    results = []
+    for name in ("OldPlayer", "NewPlayer"):
+        stub.add_response(
+            "query",
+            {"Items": [item("first", 10), item("caller", 8, display_name=name)]},
+            REQUEST | {"Limit": 10},
+        )
+        results.append(lambda_handler({}, None, runtime=runtime)["data"]["ranking"])
+    before, after = results
+    assert before[1]["displayName"] == "OldPlayer"
+    assert after == [
+        before[0],
+        {"rank": 2, "displayName": "NewPlayer", "totalSalesRevenue": "8"},
+    ]
+
+
 def test_empty_ranking(endpoint):
     stub, runtime = endpoint
     stub.add_response("query", {"Items": []}, REQUEST | {"Limit": 10})

@@ -57,6 +57,7 @@ from fishing_game.repository.dynamodb_mapping import (
     decode_item,
     encode_item,
     read_integer,
+    read_public_name,
     read_result,
     read_string,
 )
@@ -151,7 +152,7 @@ class DynamoDBReader:
 
     def get_profile_meta(
         self, user_id: UserId
-    ) -> tuple[int, int, tuple[tuple[str, int], ...]] | None:
+    ) -> tuple[int, int, tuple[tuple[str, int], ...], str] | None:
         item = self._get(user_key(user_id), consistent=True)
         if item is None:
             return None
@@ -164,6 +165,7 @@ class DynamoDBReader:
                     (public, _optional_integer(item, name) or 0)
                     for name, public in STAT_NAMES.items()
                 ),
+                read_public_name(item, user_key(user_id)["PK"], hide_email=True),
             )
 
     def get_leaderboard_score(self, user_id: UserId, kind: RankingKind) -> int:

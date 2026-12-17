@@ -172,6 +172,7 @@ def test_fishing_commit_order_preserves_other_operation_delta(fish_first, other)
 
 
 @pytest.mark.parametrize("appearance_first", [True, False])
+@pytest.mark.parametrize("rename", [False, True])
 @pytest.mark.parametrize(
     ("build_plan", "expected"),
     [
@@ -208,7 +209,7 @@ def test_fishing_commit_order_preserves_other_operation_delta(fish_first, other)
     ],
 )
 def test_appearance_and_game_commits_preserve_both_updates(
-    appearance_first, build_plan, expected
+    appearance_first, rename, build_plan, expected
 ):
     settings = DynamoDBSettings("game-local", "us-east-1")
     initial = {
@@ -219,6 +220,7 @@ def test_appearance_and_game_commits_preserve_both_updates(
         "rod": 0,
         "supply": 0,
         "look": 0,
+        "display_name": "OldPlayer",
         "ranking_pk": "SALES#ALL_TIME",
     }
     state = initial.copy()
@@ -227,15 +229,30 @@ def test_appearance_and_game_commits_preserve_both_updates(
         def update_item(self, **request):
             assert decode_item(request["Key"]) == {"PK": "USER#angler", "SK": "META"}
             assert request["ConditionExpression"] == "attribute_exists(#pk)"
-            assert request["UpdateExpression"] == "SET #look = :look"
-            assert request["ExpressionAttributeNames"] == {"#pk": "PK", "#look": "look"}
-            state["look"] = decode_item(request["ExpressionAttributeValues"])[":look"]
+            names = {"#pk": "PK", "#look": "look"}
+            expression = "SET #look = :look"
+            values = decode_item(request["ExpressionAttributeValues"])
+            if rename:
+                names["#name"] = "display_name"
+                expression += ", #name = :name"
+                state["display_name"] = values[":name"]
+            assert request["UpdateExpression"] == expression
+            assert request["ExpressionAttributeNames"] == names
+            state["look"] = values[":look"]
 
     writer = DynamoDBProfileWriter(settings, LocalMeta())
     plan = build_plan(DynamoDBTransactions(settings))
+
+    def update_profile():
+        if rename:
+            writer.update_profile(USER, look=5, nickname="NewPlayer")
+        else:
+            writer.set_look(USER, 5)
+
     if appearance_first:
-        writer.set_look(USER, 5)
+        update_profile()
     _apply_local_updates(plan, state)
     if not appearance_first:
-        writer.set_look(USER, 5)
-    assert state == initial | expected | {"look": 5}
+        update_profile()
+    changes = {"look": 5, "display_name": "NewPlayer"} if rename else {"look": 5}
+    assert state == initial | expected | changes

@@ -23,7 +23,7 @@ try {
 }
 ```
 
-`$sourceDir/dist/fishing-game-lambda.zip`의 인계 기준은 **18,172,517 bytes**, SHA-256 `44a2cd0bb52ca168732d8a3d4b0a898d0598dc23264bc50c091618a95a829478`입니다. [최종 검증 기록](final-validation.md)에 압축 해제 크기와 검증 범위를 기록했습니다. 해시 재현은 Windows Python 3.13.2에서 확인했습니다. 잠금 해시가 일치하는 오프라인 휠은 `-m scripts.build_lambda --wheel-dir <wheel-directory>`로 사용할 수 있습니다. B의 공통 ZIP은 Python 소스와 런타임 의존성을 제공합니다. C의 기존 배포 루트에는 `entry/`, 서버 `config/`, 필요한 실시간 모듈을 함께 조립합니다. 실제 Lambda Handler 설정은 JWT 또는 내부 인가를 연결한 C 래퍼를 가리킵니다.
+`$sourceDir/dist/fishing-game-lambda.zip`의 Step 14.8 Windows 인계 기준은 **18,173,475 bytes**, SHA-256 `4815c5fe6b46cfdc475120b9958f451170ae8104e9887bafbc484cb81dbdc02c`입니다. [최종 검증 기록](final-validation.md)에 압축 해제 크기와 검증 범위를 기록했습니다. 해시 재현은 Windows Python 3.13.2에서 확인했습니다. 잠금 해시가 일치하는 오프라인 휠은 `-m scripts.build_lambda --wheel-dir <wheel-directory>`로 사용할 수 있습니다. B의 공통 ZIP은 Python 소스와 런타임 의존성을 제공합니다. C의 기존 배포 루트에는 `entry/`, 서버 `config/`, 필요한 실시간 모듈을 함께 조립합니다. 실제 Lambda Handler 설정은 JWT 또는 내부 인가를 연결한 C 래퍼를 가리킵니다.
 
 | 호출 | B 진입점 | 런타임 | DynamoDB 최소 권한 후보 |
 |---|---|---|---|
@@ -37,6 +37,12 @@ try {
 | **POST /dex/register** | `fishing_game.handler.dex_register.lambda_handler` | `DexRuntime` | 테이블 GetItem, ConditionCheckItem, UpdateItem, PutItem |
 | **GET /rankings/{kind}** | `fishing_game.handler.rankings.lambda_handler` | `LeaderboardRuntime` | 두 GSI Query, 테이블 GetItem 및 BatchGetItem |
 | **GET /policy** | `fishing_game.handler.policy.lambda_handler` | `PolicyRuntime` | 테이블 Query |
+
+`PUT /me/profile`는 기존 JWT·전송 어댑터에서 `{"look":3}`, `{"nickname":"NewPlayer"}`, 또는 두 필드를 같은 경로로 전달합니다. 성공 데이터는 요청된 필드만 포함하며 `look`은 10진 문자열입니다. 동일한 META의 조건부 `UpdateItem`에서 요청된 속성만 갱신합니다. 기존 테이블 권한으로 처리하며 신규 라우트, 테이블, GSI, Cognito 쓰기 권한은 필요하지 않습니다.
+
+배포 확인 시 기존 외형 전용 응답과 닉네임 저장 후 `GET /me` 및 랭킹 6개 응답을 비교합니다. 기존 판매 랭킹의 이름은 GSI 전파 이후 확인합니다. 신규 랭킹에서 점수 GSI 조회는 최종적 일관성이며 이름은 강한 일관성의 META 읽기를 사용합니다. 기존 사용자 이름 동기화는 개별 프로필 저장 시 이루어집니다.
+
+Step 14.8의 B 커밋에 연결된 Backend CI 실행에서 Lambda ZIP을 받거나 해당 전체 커밋 SHA로 위 명령을 실행합니다. 로컬 Windows ZIP과 Ubuntu CI ZIP의 압축 해시가 다르면 CI의 압축 해제 멤버 다이제스트도 함께 대조합니다. `FishingCooldownMs=3000`은 정상 v3 낚시 흐름과 HTTP 429 표시를 확인한 뒤 적용할 잠정 권장 설정입니다. 이 값은 C 배포 설정에서 결정합니다.
 
 트랜잭션 권한은 표의 하위 작업 기준으로 검토합니다. 재고·잔액 부족 분류에는 판매·강화 조건 실패 시 `ReturnValuesOnConditionCheckFailure=ALL_OLD`를 허용하는 실행 역할이 필요합니다. 실제 IAM 구성은 C 담당입니다. 시세 갱신은 공개 HTTP 경로와 분리하고 내부 스케줄의 인가를 유지합니다. 기존 게임 테이블의 String `PK` 및 `SK`를 재사용합니다. 기존 **SalesRevenueRankingIndex**를 유지하고 신규 **GameLeaderboardIndex**를 추가합니다.
 

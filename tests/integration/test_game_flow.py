@@ -328,6 +328,7 @@ def test_all_game_routes_share_one_legacy_user_and_preserve_state():
         "inventory": {},
         "upgrades": {"rod": "0"},
         "look": "0",
+        "nickname": "Angler",
         "dex": {},
         "stats": {
             "totalCatches": "0",
@@ -497,6 +498,7 @@ def test_all_game_routes_share_one_legacy_user_and_preserve_state():
         "inventory": {"carp": "2", "golden_carp": "2"},
         "upgrades": {"rod": "1"},
         "look": "3",
+        "nickname": "Angler",
         "dex": registered["dex"],
         "stats": {
             "totalCatches": "6",
@@ -511,6 +513,37 @@ def test_all_game_routes_share_one_legacy_user_and_preserve_state():
     assert table.items["USER#other", "META"]["balance"] == 999
     assert len([key for key in table.items if key[1].startswith("IDEM#")]) == 7
     assert table.calls.count("TransactWriteItems") == 9
+    before_rename = table.items.copy()
+    assert call(
+        profile_update, update_runtime, {"body": '{"nickname":"NewPlayer"}'}
+    ) == {"nickname": "NewPlayer"}
+    assert table.items == before_rename | {
+        (PK, "META"): before_rename[PK, "META"] | {"display_name": "NewPlayer"}
+    }
+    assert call(profile, profile_runtime) == final | {"nickname": "NewPlayer"}
+    for kind, score in scores.items():
+        data = call(rankings, leaderboard, {"pathParameters": {"kind": kind}})
+        assert data["entries"] == [
+            {
+                "rank": "1",
+                "look": "3",
+                "me": True,
+                "name": "NewPlayer",
+                "value": str(score),
+            }
+        ]
+        assert data["me"] == {"rank": "1", "value": str(score)}
+    assert call(
+        ranking,
+        RankingRuntime(
+            authenticate=auth,
+            service=lambda: RankingService(
+                DynamoDBRankingReader(settings, table, "SalesIndex")
+            ),
+        ),
+    ) == {
+        "ranking": [{"rank": 1, "displayName": "NewPlayer", "totalSalesRevenue": "40"}]
+    }
 
 
 def test_legacy_receipts_do_not_backfill_stats_or_rankings():

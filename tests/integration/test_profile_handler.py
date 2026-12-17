@@ -120,6 +120,7 @@ def test_profile_reads_all_pages_and_renders_exact_decimal_strings(
             "inventory": inventory,
             "upgrades": {"rod": "0"},
             "look": "0",
+            "nickname": "낚시꾼",
             "stats": ZERO_STATS,
             "dex": {},
         },
@@ -130,7 +131,7 @@ def test_profile_reads_all_pages_and_renders_exact_decimal_strings(
 
 def test_appearance_is_read_in_the_existing_meta_lookup(profile_endpoint):
     stub, runtime, _ = profile_endpoint
-    expect_get(stub, "META", {"balance": 50, "look": 7})
+    expect_get(stub, "META", {"balance": 50, "look": 7, "display_name": "Angler"})
     expect_get(stub, "UPG#rod", {"state": 1})
     expect_inventory(stub, [])
     expect_inventory(stub, [], prefix="DEX#")
@@ -139,6 +140,7 @@ def test_appearance_is_read_in_the_existing_meta_lookup(profile_endpoint):
         "inventory": {},
         "upgrades": {"rod": "1"},
         "look": "7",
+        "nickname": "Angler",
         "stats": ZERO_STATS,
         "dex": {},
     }
@@ -226,7 +228,7 @@ def test_repeated_set_accepts_compatibility_header_without_a_receipt(profile_end
         '{"look":null}',
         "{}",
         '{"look":1,"look":2}',
-        '{"look":3,"nickname":"name"}',
+        '{"look":3,"display_name":"name"}',
         '{"look":3,"userId":"other"}',
     ],
 )
@@ -305,6 +307,74 @@ def test_appearance_respects_lambda_budget(profile_endpoint):
         EVENT | {"body": '{"look":3}'}, context, runtime=update_runtime
     )
     assert response["error_code"] == "temporarily_unavailable"
+    update_runtime.writer.assert_not_called()
+
+
+@pytest.mark.parametrize("include_look", [False, True])
+def test_nickname_update_changes_only_requested_attributes(
+    profile_endpoint, include_look
+):
+    stub, runtime, _ = profile_endpoint
+    update_runtime = appearance_update(stub, runtime)
+    request = update_params(3)
+    if include_look:
+        request["UpdateExpression"] += ", #name = :name"
+    else:
+        request["UpdateExpression"] = "SET #name = :name"
+        del request["ExpressionAttributeNames"]["#look"]
+        del request["ExpressionAttributeValues"][":look"]
+    request["ExpressionAttributeNames"]["#name"] = "display_name"
+    request["ExpressionAttributeValues"][":name"] = {"S": "낚시 A-1._"}
+    stub.add_response("update_item", {}, request)
+    body = {"nickname": "\t 낚시 A-1._ \r\n"}
+    expected = {"nickname": "낚시 A-1._"}
+    if include_look:
+        body["look"] = 3
+        expected["look"] = "3"
+    response = update_handler(
+        EVENT | {"body": json.dumps(body)}, None, runtime=update_runtime
+    )
+    assert response["data"] == expected
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"nickname":"First","nickname":"Second"}',
+        '{"nickname":"First","userId":"other"}',
+        '{"nickname":null}',
+        '{"nickname":true}',
+        '{"nickname":12}',
+        '{"nickname":[]}',
+        '{"nickname":"1"}',
+        '{"nickname":"abcdefghijklmnopq"}',
+        '{"nickname":"A  B"}',
+        '{"nickname":"A\\tB"}',
+        '{"nickname":"123"}',
+        '{"nickname":"AAA"}',
+        '{"nickname":"A@B"}',
+        '{"nickname":"A\\u200bB"}',
+        '{"nickname":"A\\u00a0B"}',
+        '{"nickname":"ㄱA"}',
+        '{"nickname":"  "}',
+    ],
+)
+def test_invalid_nickname_never_constructs_writer(profile_endpoint, body):
+    stub, runtime, _ = profile_endpoint
+    update_runtime = appearance_update(stub, runtime)
+    response = update_handler(EVENT | {"body": body}, None, runtime=update_runtime)
+    assert response["error_code"] == "invalid_input"
+    update_runtime.writer.assert_not_called()
+
+
+def test_nickname_authentication_failure_never_constructs_writer(profile_endpoint):
+    stub, runtime, _ = profile_endpoint
+    update_runtime = appearance_update(stub, runtime)
+    update_runtime.authenticate.return_value = None
+    response = update_handler(
+        EVENT | {"body": '{"nickname":"NewPlayer"}'}, None, runtime=update_runtime
+    )
+    assert response["error_code"] == "authentication_required"
     update_runtime.writer.assert_not_called()
 
 

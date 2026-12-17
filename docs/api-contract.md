@@ -196,9 +196,21 @@ API Gateway가 먼저 인증을 거부하면 플랫폼 응답이 반환될 수 �
 
 기존 인증 GET `/me` 응답의 `balance`, `inventory`, `upgrades`를 유지하면서 `look`을 10진 문자열로 추가합니다. 외형 속성이 없는 기존 사용자는 잠정 기본값 `"0"`입니다. META 미존재는 `resource_not_found`, 손상된 저장 외형은 `internal_error`입니다.
 
-잠정 쓰기 계약은 `PUT /me/profile`입니다. 검증된 JWT 사용자에게만 허용하며 요청 본문은 `{"look":3}`, 성공 데이터는 `{"look":"3"}`입니다. 허용 범위는 JSON 정수 0~7입니다. 문자열, 실수, 불리언, null, 누락·중복·추가 필드와 클라이언트의 사용자 ID를 거부합니다. 공통 응답 봉투와 추적 ID를 사용합니다.
+인증된 사용자는 `PUT /me/profile`로 외형이나 닉네임을 저장할 수 있습니다. 사용자 키는 검증된 인증 정보에서 얻습니다.
 
-`Idempotency-Key`는 생략할 수 있습니다. 제공한 키는 기존 형식으로 검사하지만 게임 거래 영수증을 저장하거나 이전 결과를 복원하는 용도로 사용하지 않습니다. 동일한 값을 다시 적용하면 외형은 같은 값이 됩니다. 여러 값이 경합하면 마지막으로 성공한 쓰기가 남습니다. 일시 오류는 `temporarily_unavailable`, 인증 실패는 `authentication_required`, 입력 오류는 `invalid_input`입니다. 형식과 기본값은 A·C 연동 전 잠정 계약입니다.
+| 요청 본문 | 성공 응답의 `data` |
+|---|---|
+| `{"look":3}` | `{"look":"3"}` |
+| `{"nickname":"NewPlayer"}` | `{"nickname":"NewPlayer"}` |
+| `{"look":3,"nickname":"NewPlayer"}` | `{"look":"3","nickname":"NewPlayer"}` |
+
+`look`은 JSON 정수 0~7입니다. `nickname`은 Godot의 `strip_edges()`와 동일하게 양끝의 U+0000~U+0020을 제거한 뒤 2~16 Unicode 코드 포인트여야 합니다. 한글 완성형, ASCII 영문·숫자, 밑줄, 하이픈, 마침표, ASCII 공백을 허용합니다. 내부 제어문자, 연속 공백, 숫자로만 된 이름, 같은 문자로만 된 3자 이상의 이름은 거부합니다. 빈 객체, 중복 필드, 알 수 없는 필드, `userId`, 잘못된 자료형 및 null은 `invalid_input`입니다.
+
+공통 응답 봉투를 사용합니다. `Idempotency-Key`는 선택 호환 헤더이며 게임 거래 영수증을 만들지 않습니다. 요청된 속성에 성공한 마지막 쓰기 값이 남습니다. 인증 실패는 `authentication_required`, META 미존재는 `resource_not_found`, 일시적 저장 오류는 `temporarily_unavailable`입니다.
+
+`GET /me`는 기존 META 읽기에 문자열 `nickname`을 추가합니다. 이름 속성이 없거나 비어 있으면 `"낚시꾼"`을 반환합니다. 신규 랭킹과 동일하게 저장된 내부 사용자 식별자나 이메일 형태의 이름도 기본 이름으로 표시합니다. 게임 이름은 `META.display_name`에서 읽습니다. Cognito의 `preferred_username`은 별도로 관리됩니다.
+
+기존 `GET /ranking`의 이름은 GSI 투영 갱신 후 반영됩니다. `GET /rankings/{kind}`의 점수 조회는 최종적 일관성의 GSI를 사용하며, 조회한 행의 이름은 사용자 META를 강한 일관성으로 읽습니다. 전체 랭킹에 대한 단일 시점 스냅샷은 제공되지 않습니다.
 
 ## Step 13.3 프로필 및 도감 계약
 

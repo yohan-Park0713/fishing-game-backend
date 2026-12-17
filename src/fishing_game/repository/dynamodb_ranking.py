@@ -2,7 +2,6 @@
 
 from collections.abc import Callable
 from time import sleep
-from urllib.parse import unquote
 
 from botocore.client import BaseClient
 from botocore.exceptions import BotoCoreError, ClientError
@@ -29,12 +28,12 @@ from fishing_game.repository.dynamodb_mapping import (
     decode_item,
     encode_item,
     read_integer,
+    read_public_name,
     read_string,
 )
 
 TOP_LIMIT = 10
 _PAGE_LIMIT = 10
-_DEFAULT_NAME = "낚시꾼"
 
 
 class DynamoDBRankingReader:
@@ -122,17 +121,7 @@ def _ranking_key(item: dict) -> tuple[int, str]:
 def _ranking_row(raw: dict) -> tuple[int, str, str]:
     item = decode_item(raw)
     score, pk = _ranking_key(item)
-    return score, pk, _public_name(item, pk)
-
-
-def _public_name(item: dict, pk: str) -> str:
-    name = item.get("display_name", _DEFAULT_NAME)
-    if not isinstance(name, str) or (name and not name.isprintable()):
-        raise InternalProcessingError("Invalid stored public name")
-    name = name.strip()
-    if name in {"", pk, unquote(pk.removeprefix("USER#"))}:
-        name = _DEFAULT_NAME
-    return name
+    return score, pk, read_public_name(item, pk)
 
 
 class DynamoDBLeaderboardReader:
@@ -214,7 +203,7 @@ class DynamoDBLeaderboardReader:
                 item = decode_item(raw)
                 pk = _batch_meta_pk(item, pending - received)
                 received.add(pk)
-                name = _public_name(item, pk)
+                name = read_public_name(item, pk, hide_email=True)
                 try:
                     look = (
                         require_look(read_integer(item, "look"))
@@ -223,7 +212,7 @@ class DynamoDBLeaderboardReader:
                     )
                 except InputValidationError:
                     raise InternalProcessingError("Invalid stored appearance") from None
-                profiles[pk] = (_DEFAULT_NAME if "@" in name else name, look)
+                profiles[pk] = (name, look)
             unprocessed = response.get("UnprocessedKeys", {}).get(self._table, {})
             next_pending = set()
             for raw in unprocessed.get("Keys", []):

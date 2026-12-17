@@ -9,7 +9,7 @@ C의 API 기본 URL에 아래 경로를 붙입니다. 전 경로에 `Authorizati
 | POST /upgrade | `{"targetId":"rod"}` | 필수 | `{"targetId":"rod","previousState":"0","nextState":"1","cost":"50"}` |
 | GET /me | 본문·쿼리 없음 | 불필요 | 아래 프로필 예시 |
 | GET /ranking | 본문·쿼리 없음 | 불필요 | `{"ranking":[{"rank":1,"displayName":"Player01","totalSalesRevenue":"20"}]}` |
-| PUT /me/profile | `{"look":3}`, JSON 정수 0–7 | 선택 헤더는 호환용 | `{"look":"3"}` |
+| PUT /me/profile | `{"look":3}`, `{"nickname":"NewPlayer"}` 또는 두 필드 | 선택 헤더는 호환용 | 전송한 필드의 저장값 |
 | POST /dex/register | `{"fishId":"crucian_carp"}` | 필수 | `{"fishId":"crucian_carp","registered":true}` |
 | GET /rankings/{kind} | 본문 없음. 기본 `page=0&size=7`, 최대 `size=20` | 불필요 | 아래 랭킹 예시 |
 | GET /policy | 본문·쿼리 없음 | 불필요 | 아래 정책 예시 |
@@ -30,6 +30,7 @@ GET /me의 `data` 예시입니다.
   "inventory":{"crucian_carp":"2"},
   "upgrades":{"rod":"0"},
   "look":"3",
+  "nickname":"NewPlayer",
   "stats":{
     "totalCatches":"2","totalRareCatches":"0","totalSalesRevenue":"0",
     "totalSoldQuantity":"0","discoveredSpeciesCount":"1","registeredSpeciesCount":"1"
@@ -43,7 +44,11 @@ GET /me의 `data` 예시입니다.
 }
 ```
 
-외형을 저장한 적 없는 사용자의 `look`은 `"0"`입니다. 외형 저장은 절대값이며 거래 영수증이 없습니다. 연속 변경을 직렬화하고 성공값을 적용합니다. 지연된 이전 요청이 최신 외형을 덮을 수 있습니다.
+외형을 저장한 적 없는 사용자의 `look`은 `"0"`입니다. 저장된 이름이 없는 사용자의 `nickname` 기본 표시값은 `"낚시꾼"`입니다. 외형과 닉네임은 절대값으로 저장하며 거래 영수증을 만들지 않습니다. 연속 변경은 직렬화하고 서버 성공 응답의 값으로 UI를 갱신합니다. 실패하면 마지막으로 확인한 서버 값을 유지하고 오류를 표시합니다. 지연된 이전 요청은 같은 속성의 최신 값을 덮을 수 있습니다.
+
+닉네임만 저장하는 요청은 `{"nickname":"NewPlayer"}`이고 성공 데이터는 `{"nickname":"NewPlayer"}`입니다. 두 값을 함께 보내면 두 값이 함께 반환됩니다. 변경 화면은 기존 `Nickname.clean/error` 검증을 사용하고, 로컬 값이나 Cognito 변경 성공과 별개로 게임 서버의 성공 응답을 확인합니다. 게임 프로필과 랭킹 표시의 기준은 `META.display_name`입니다. 과거에 Cognito에서만 변경한 이름은 사용자가 게임 서버에 저장한 후 반영됩니다. 기존 랭킹의 이름에는 GSI 전파 지연이 있을 수 있습니다.
+
+`temporarily_unavailable` 또는 응답 유실 시 `GET /me`로 현재 값을 확인할 수 있습니다. 같은 변경이 여전히 필요하면 같은 본문을 제한적으로 재시도합니다. 그 사이 사용자가 새 값을 선택했다면 이전 요청의 재시도를 중단합니다. `invalid_input`은 입력을 수정하고, `authentication_required`는 인증을 복구한 뒤 다시 요청합니다.
 
 온라인 상태의 기준은 서버 프로필입니다. 로컬의 과거 기록을 서버로 보내거나 같은 낚시·판매 성공을 두 번 집계하지 않습니다. 응답이 뒤늦게 도착하면 최신 화면 상태를 덮지 않도록 적용 순서를 관리합니다. 도감 발견은 획득 기록을 쌓을 때, 등록은 NPC 흐름에서 어종별 POST를 보낼 때 발생합니다. 현재 재고를 모두 판매했어도 서버가 획득을 기록한 어종은 등록할 수 있습니다. 미등록 `registeredAtMs`는 `null`이고 도감이 비어 있으면 `dex`는 `{}`입니다. Unix 밀리초 시각은 Godot에서 초 단위로 변환합니다.
 

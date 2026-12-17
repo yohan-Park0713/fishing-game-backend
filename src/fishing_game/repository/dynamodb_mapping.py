@@ -1,6 +1,7 @@
 """Map low-level DynamoDB values without leaking corrupt records."""
 
 from decimal import DecimalException
+from urllib.parse import unquote
 
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 
@@ -10,6 +11,7 @@ from fishing_game.repository.dynamodb_numbers import from_dynamodb_integer
 
 _SERIALIZER = TypeSerializer()
 _DESERIALIZER = TypeDeserializer()
+_DEFAULT_NAME = "낚시꾼"
 
 
 def encode_item(item: dict) -> dict:
@@ -29,6 +31,18 @@ def read_integer(item: dict, field: str) -> int:
 
 def read_string(item: dict, field: str) -> str:
     return require_type(item[field], str)
+
+
+def read_public_name(item: dict, pk: str, *, hide_email: bool = False) -> str:
+    name = item.get("display_name", _DEFAULT_NAME)
+    if not isinstance(name, str) or (name and not name.isprintable()):
+        raise InternalProcessingError("Invalid stored public name")
+    name = name.strip()
+    if name in {"", pk, unquote(pk.removeprefix("USER#"))} or (
+        hide_email and "@" in name
+    ):
+        name = _DEFAULT_NAME
+    return name
 
 
 def read_result(item: dict, fields: dict[str, type]) -> dict:
